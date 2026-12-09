@@ -42,7 +42,10 @@
 !/dryice/src/block/name.rs
 !/dryice/src/block/sequence.rs
 !/dryice/src/config.rs
-!/dryice/src/compression.rs
+!/dryice/src/compression
+!/dryice/src/compression/mod.rs
+!/dryice/src/compression/section.rs
+!/dryice/src/compression/zstd.rs
 !/dryice/src/format.rs
 !/dryice/src/io
 !/dryice/src/io.rs
