@@ -11,7 +11,9 @@ use crate::{
         quality::{QualityCodec, RawQualityCodec},
         sequence::{RawAsciiCodec, SequenceCodec},
     },
+    config::DEFAULT_MAX_BLOCK_BYTES,
     error::DryIceError,
+    fields::{AllFields, Key, SelectionPlan},
     key::{NoRecordKey, RecordKey},
     record::{SeqRecord, SeqRecordExt, SeqRecordLike},
 };
@@ -21,7 +23,9 @@ use super::format as async_format;
 /// Async reader for the `dryice` format.
 ///
 /// This is the async counterpart of [`DryIceReader`](crate::DryIceReader).
-/// Block loading is async; block decoding and record access are synchronous.
+/// Block loading is async; decompression and field decoding run synchronously
+/// on the calling task. Cancelling a read retires the reader because bytes may
+/// already have been consumed.
 ///
 /// The reader implements [`SeqRecordLike`] for the current record,
 /// providing zero-copy access to block-owned buffers just like the
@@ -35,7 +39,10 @@ pub struct AsyncDryIceReader<
 > {
     inner: R,
     current_block: Option<BlockDecoder>,
-    payload_buf: Vec<u8>,
+    version: u16,
+    max_block_bytes: usize,
+    failed: bool,
+    finished: bool,
     _codec: PhantomData<S>,
     _quality: PhantomData<Q>,
     _name: PhantomData<N>,
@@ -52,11 +59,14 @@ impl<R: AsyncReadExt + Unpin>
     /// Returns an error if the file header is missing, corrupt, or
     /// uses an unsupported format version.
     pub async fn new(mut inner: R) -> Result<Self, DryIceError> {
-        async_format::read_file_header(&mut inner).await?;
+        let (version, _) = async_format::read_file_header(&mut inner).await?;
         Ok(Self {
             inner,
             current_block: None,
-            payload_buf: Vec::new(),
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -90,7 +100,7 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
     /// Returns an error if advancing to the next record fails or if the key
     /// section is missing or incompatible with `K`.
     pub async fn next_key(&mut self) -> Result<Option<K>, DryIceError> {
-        if self.next_record().await? {
+        if self.next_record_prepared::<Key>().await? {
             Ok(Some(self.record_key()?))
         } else {
             Ok(None)
@@ -108,11 +118,14 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
     /// Returns an error if the file header is missing, corrupt, or
     /// uses an unsupported format version.
     pub async fn with_codecs(mut inner: R) -> Result<Self, DryIceError> {
-        async_format::read_file_header(&mut inner).await?;
+        let (version, _) = async_format::read_file_header(&mut inner).await?;
         Ok(Self {
             inner,
             current_block: None,
-            payload_buf: Vec::new(),
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -130,47 +143,83 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
     /// Returns an error if a block cannot be loaded or decoded, or
     /// if codec tags don't match.
     pub async fn next_record(&mut self) -> Result<bool, DryIceError> {
+        self.next_record_prepared::<AllFields>().await
+    }
+
+    /// Set the stored/logical block payload ceiling before the first read.
+    ///
+    /// Defaults to 1 GiB. This does not bound capacity slack, compressor
+    /// workspace, or field-codec expansion.
+    ///
+    /// # Errors
+    /// Returns an error for zero or after reading has started.
+    pub fn with_max_block_bytes(mut self, limit: usize) -> Result<Self, DryIceError> {
+        if limit == 0 || self.current_block.is_some() || self.failed || self.finished {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "set a nonzero block byte limit before reading",
+            ));
+        }
+        self.max_block_bytes = limit;
+        Ok(self)
+    }
+
+    async fn next_record_prepared<P: SelectionPlan>(&mut self) -> Result<bool, DryIceError> {
+        if self.failed {
+            return Err(DryIceError::OperationFailed);
+        }
+        if self.finished {
+            return Ok(false);
+        }
+        // A cancelled I/O future may already have consumed bytes. Never retry it.
+        self.failed = true;
+        let result = self.advance_prepared::<P>().await;
+        match &result {
+            Ok(has_record) => {
+                self.failed = false;
+                self.finished = !has_record;
+            },
+            Err(_) => self.current_block = None,
+        }
+        result
+    }
+
+    async fn advance_prepared<P: SelectionPlan>(&mut self) -> Result<bool, DryIceError> {
         if let Some(block) = &mut self.current_block
-            && block.advance::<S, Q, N, crate::fields::AllFields>()?
+            && block.advance::<S, Q, N, P>()?
         {
             return Ok(true);
         }
-
         loop {
-            if let Some(header) = async_format::read_block_header(&mut self.inner).await? {
-                if header.sequence_codec_tag != S::TYPE_TAG {
-                    return Err(DryIceError::SequenceCodecMismatch {
-                        expected: S::TYPE_TAG,
-                        found: header.sequence_codec_tag,
-                    });
-                }
-                if header.quality_codec_tag != Q::TYPE_TAG {
-                    return Err(DryIceError::QualityCodecMismatch {
-                        expected: Q::TYPE_TAG,
-                        found: header.quality_codec_tag,
-                    });
-                }
-                if header.name_codec_tag != N::TYPE_TAG {
-                    return Err(DryIceError::NameCodecMismatch {
-                        expected: N::TYPE_TAG,
-                        found: header.name_codec_tag,
-                    });
-                }
-
-                let payload_size = Self::compute_payload_size(&header);
-                self.payload_buf.clear();
-                self.payload_buf.resize(payload_size, 0);
-                self.inner.read_exact(&mut self.payload_buf).await?;
-
-                let mut decoder =
-                    BlockDecoder::from_header_and_reader(header, &mut self.payload_buf.as_slice())?;
-                if decoder.advance::<S, Q, N, crate::fields::AllFields>()? {
-                    self.current_block = Some(decoder);
-                    return Ok(true);
-                }
-            } else {
+            let Some(header) =
+                async_format::read_block_header(&mut self.inner, self.version).await?
+            else {
                 self.current_block = None;
                 return Ok(false);
+            };
+            if header.sequence_codec_tag != S::TYPE_TAG {
+                return Err(DryIceError::SequenceCodecMismatch {
+                    expected: S::TYPE_TAG,
+                    found: header.sequence_codec_tag,
+                });
+            }
+            if header.quality_codec_tag != Q::TYPE_TAG {
+                return Err(DryIceError::QualityCodecMismatch {
+                    expected: Q::TYPE_TAG,
+                    found: header.quality_codec_tag,
+                });
+            }
+            if header.name_codec_tag != N::TYPE_TAG {
+                return Err(DryIceError::NameCodecMismatch {
+                    expected: N::TYPE_TAG,
+                    found: header.name_codec_tag,
+                });
+            }
+            let block = self
+                .current_block
+                .get_or_insert_with(|| BlockDecoder::new(header.clone(), self.max_block_bytes));
+            block.load_async(header, &mut self.inner).await?;
+            if block.advance::<S, Q, N, P>()? {
+                return Ok(true);
             }
         }
     }
@@ -186,29 +235,6 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
             records.push(self.to_seq_record()?);
         }
         Ok(records)
-    }
-
-    fn compute_payload_size(header: &crate::block::header::BlockHeader) -> usize {
-        let to_usize = |v: u64| usize::try_from(v).expect("section length fits in usize");
-
-        let mut size = to_usize(header.index.len);
-        if let Some(names) = header.names {
-            size += to_usize(names.len);
-        }
-        size += to_usize(header.sequences.len);
-        if let Some(quals) = header.qualities {
-            size += to_usize(quals.len);
-        }
-        if let Some(keys) = header.record_keys {
-            size += to_usize(keys.len);
-        }
-
-        debug_assert!(
-            header.record_count == 0 || size > 0,
-            "non-empty block should have non-zero payload size"
-        );
-
-        size
     }
 }
 

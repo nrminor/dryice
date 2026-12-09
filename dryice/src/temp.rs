@@ -81,7 +81,7 @@ impl TempDryIceFile {
     /// # fn example() -> Result<(), dryice::DryIceError> {
     /// let temp = TempDryIceFile::new()?;
     /// let file = temp.open()?;
-    /// let mut writer = DryIceWriter::builder().inner(file).build();
+    /// let mut writer = DryIceWriter::builder().inner(file).build()?;
     /// let record = SeqRecord::new(b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec())?;
     /// writer.write_record(&record)?;
     /// let mut file = writer.finish()?;

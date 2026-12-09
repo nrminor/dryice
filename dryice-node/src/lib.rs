@@ -770,14 +770,16 @@ fn build_writer_inner<W: Write>(
             RustWriter::builder()
                 .inner(inner)
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "raw", "raw", "none") => Ok(WriterInner::TwoBitRawRaw(
             RustWriter::builder()
                 .inner(inner)
                 .two_bit_exact()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "binned", "split", "none") => Ok(WriterInner::TwoBitBinnedSplit(
             RustWriter::builder()
@@ -786,7 +788,8 @@ fn build_writer_inner<W: Write>(
                 .binned_quality()
                 .split_names()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("two_bit_lossy_n", "binned", "split", "none") => Ok(WriterInner::LossyBinnedSplit(
             RustWriter::builder()
@@ -795,14 +798,16 @@ fn build_writer_inner<W: Write>(
                 .binned_quality()
                 .split_names()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("raw", "raw", "raw", "bytes8") => Ok(WriterInner::RawRawRawB8(
             RustWriter::builder()
                 .inner(inner)
                 .bytes8_key()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("omitted", "omitted", "omitted", "bytes8") => Ok(WriterInner::RawOmitOmitB8(
             RustWriter::builder()
@@ -812,7 +817,8 @@ fn build_writer_inner<W: Write>(
                 .omit_names()
                 .bytes8_key()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("raw", "omitted", "omitted", "bytes8") => Ok(WriterInner::RawSeqOnlyB8(
             RustWriter::builder()
@@ -821,7 +827,8 @@ fn build_writer_inner<W: Write>(
                 .omit_names()
                 .bytes8_key()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("omitted", "omitted", "raw", "bytes8") => Ok(WriterInner::RawNameOnlyB8(
             RustWriter::builder()
@@ -830,7 +837,8 @@ fn build_writer_inner<W: Write>(
                 .omit_quality()
                 .bytes8_key()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "binned", "split", "bytes8") => Ok(WriterInner::TwoBitBinnedSplitB8(
             RustWriter::builder()
@@ -840,7 +848,8 @@ fn build_writer_inner<W: Write>(
                 .split_names()
                 .bytes8_key()
                 .target_block_records(n)
-                .build(),
+                .build()
+                .map_err(to_napi_err)?,
         )),
         _ => Err(napi::Error::from_reason(format!(
             "unsupported codec combination: seq={seq}, qual={qual}, name={name}, key={key}"
@@ -1139,8 +1148,7 @@ fn build_selected_reader<R: Read>(
             ))
         },
         (profile, projection) => Err(napi::Error::from_reason(format!(
-            "unsupported projection {:?} for codec profile {:?}",
-            projection, profile,
+            "unsupported projection {projection:?} for codec profile {profile:?}",
         ))),
     }
 }

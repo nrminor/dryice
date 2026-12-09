@@ -25,7 +25,7 @@ fn main() -> Result<(), dryice::DryIceError> {
 
     // Write with default raw codecs.
     let mut raw_buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut raw_buf).build();
+    let mut writer = DryIceWriter::builder().inner(&mut raw_buf).build()?;
     for record in &records {
         writer.write_record(record)?;
     }
@@ -38,7 +38,7 @@ fn main() -> Result<(), dryice::DryIceError> {
         .two_bit_exact()
         .binned_quality()
         .split_names()
-        .build();
+        .build()?;
     for record in &records {
         writer.write_record(record)?;
     }

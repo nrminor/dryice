@@ -25,7 +25,10 @@ fn main() -> Result<(), dryice::DryIceError> {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).minimizers().build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .minimizers()
+        .build()?;
 
     for record in &records {
         if let Some(key) = DefaultMinimizer64::try_from_sequence(record.sequence())? {

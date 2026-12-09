@@ -9,8 +9,11 @@ use crate::{
         quality::{OmittedQualityCodec, QualityCodec, RawQualityCodec},
         sequence::{OmittedSequenceCodec, RawAsciiCodec, SequenceCodec, TwoBitExactCodec},
     },
+    config::DEFAULT_MAX_BLOCK_BYTES,
     error::DryIceError,
-    fields::{AllFields, HasKey, HasName, HasQuality, HasSequence, SelectionExpr, SelectionPlan},
+    fields::{
+        AllFields, HasKey, HasName, HasQuality, HasSequence, Key, SelectionExpr, SelectionPlan,
+    },
     format,
     key::{Bytes8Key, Bytes16Key, NoRecordKey, RecordKey},
     record::{SeqRecord, SeqRecordExt, SeqRecordLike},
@@ -110,6 +113,7 @@ pub struct DryIceReaderBuilder<
     M = ReadAllFields,
 > {
     inner: R,
+    max_block_bytes: usize,
     _codec: PhantomData<S>,
     _quality: PhantomData<Q>,
     _name: PhantomData<N>,
@@ -130,6 +134,7 @@ impl
     fn new() -> Self {
         Self {
             inner: MissingInner,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -145,6 +150,7 @@ impl<S, Q, N, K, M> DryIceReaderBuilder<MissingInner, S, Q, N, K, M> {
     pub fn inner<R>(self, inner: R) -> DryIceReaderBuilder<R, S, Q, N, K, M> {
         DryIceReaderBuilder {
             inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: self._codec,
             _quality: self._quality,
             _name: self._name,
@@ -160,6 +166,7 @@ impl<R, Q, N, K, M> DryIceReaderBuilder<R, RawAsciiCodec, Q, N, K, M> {
     pub fn sequence_codec<S: SequenceCodec>(self) -> DryIceReaderBuilder<R, S, Q, N, K, M> {
         DryIceReaderBuilder {
             inner: self.inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -187,6 +194,7 @@ impl<R, S, N, K, M> DryIceReaderBuilder<R, S, RawQualityCodec, N, K, M> {
     pub fn quality_codec<Q: QualityCodec>(self) -> DryIceReaderBuilder<R, S, Q, N, K, M> {
         DryIceReaderBuilder {
             inner: self.inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -208,6 +216,7 @@ impl<R, S, Q, K, M> DryIceReaderBuilder<R, S, Q, RawNameCodec, K, M> {
     pub fn name_codec<N: NameCodec>(self) -> DryIceReaderBuilder<R, S, Q, N, K, M> {
         DryIceReaderBuilder {
             inner: self.inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -229,6 +238,7 @@ impl<R, S, Q, N, M> DryIceReaderBuilder<R, S, Q, N, NoRecordKey, M> {
     pub fn record_key<K: RecordKey>(self) -> DryIceReaderBuilder<R, S, Q, N, K, M> {
         DryIceReaderBuilder {
             inner: self.inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -265,6 +275,7 @@ impl<R, S, Q, N, K> DryIceReaderBuilder<R, S, Q, N, K, ReadAllFields> {
     ) -> DryIceReaderBuilder<R, S, Q, N, K, ReadSelectedFields<F>> {
         DryIceReaderBuilder {
             inner: self.inner,
+            max_block_bytes: self.max_block_bytes,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -279,10 +290,19 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
 {
     /// Build an unkeyed reader in the default full-row mode.
     pub fn build(mut self) -> Result<DryIceReader<R, S, Q, N, NoRecordKey>, DryIceError> {
-        format::read_file_header(&mut self.inner)?;
+        if self.max_block_bytes == 0 {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "block byte limit must be nonzero",
+            ));
+        }
+        let (version, _) = format::read_file_header(&mut self.inner)?;
         Ok(DryIceReader {
             inner: self.inner,
             current_block: None,
+            version,
+            max_block_bytes: self.max_block_bytes,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -296,10 +316,19 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
 {
     /// Build a keyed reader in the default full-row mode.
     pub fn build(mut self) -> Result<DryIceReader<R, S, Q, N, K>, DryIceError> {
-        format::read_file_header(&mut self.inner)?;
+        if self.max_block_bytes == 0 {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "block byte limit must be nonzero",
+            ));
+        }
+        let (version, _) = format::read_file_header(&mut self.inner)?;
         Ok(DryIceReader {
             inner: self.inner,
             current_block: None,
+            version,
+            max_block_bytes: self.max_block_bytes,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -315,11 +344,20 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, F: SelectionPlan>
     pub fn build(
         mut self,
     ) -> Result<SelectedDryIceReader<R, S, Q, N, NoRecordKey, F>, DryIceError> {
-        format::read_file_header(&mut self.inner)?;
+        if self.max_block_bytes == 0 {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "block byte limit must be nonzero",
+            ));
+        }
+        let (version, _) = format::read_file_header(&mut self.inner)?;
         Ok(SelectedDryIceReader {
             inner: DryIceReader {
                 inner: self.inner,
                 current_block: None,
+                version,
+                max_block_bytes: self.max_block_bytes,
+                failed: false,
+                finished: false,
                 _codec: PhantomData,
                 _quality: PhantomData,
                 _name: PhantomData,
@@ -335,11 +373,20 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey, F: 
 {
     /// Build a keyed selected reader.
     pub fn build(mut self) -> Result<SelectedDryIceReader<R, S, Q, N, K, F>, DryIceError> {
-        format::read_file_header(&mut self.inner)?;
+        if self.max_block_bytes == 0 {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "block byte limit must be nonzero",
+            ));
+        }
+        let (version, _) = format::read_file_header(&mut self.inner)?;
         Ok(SelectedDryIceReader {
             inner: DryIceReader {
                 inner: self.inner,
                 current_block: None,
+                version,
+                max_block_bytes: self.max_block_bytes,
+                failed: false,
+                finished: false,
                 _codec: PhantomData,
                 _quality: PhantomData,
                 _name: PhantomData,
@@ -347,6 +394,18 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey, F: 
             },
             _fields: PhantomData,
         })
+    }
+}
+
+impl<R, S, Q, N, K, M> DryIceReaderBuilder<R, S, Q, N, K, M> {
+    /// Limit stored and logical block payload bytes independently (default: 1 GiB).
+    ///
+    /// Headers, backend workspace, capacity slack, and field-codec expansion are
+    /// excluded. This is not a total-memory guarantee.
+    #[must_use]
+    pub fn max_block_bytes(mut self, bytes: usize) -> Self {
+        self.max_block_bytes = bytes;
+        self
     }
 }
 
@@ -360,6 +419,10 @@ pub struct DryIceReader<
 > {
     inner: R,
     current_block: Option<BlockDecoder>,
+    version: u16,
+    max_block_bytes: usize,
+    failed: bool,
+    finished: bool,
     _codec: PhantomData<S>,
     _quality: PhantomData<Q>,
     _name: PhantomData<N>,
@@ -389,10 +452,14 @@ impl<R: Read> DryIceReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRe
     /// Returns an error if the file header is missing, corrupt, or uses an
     /// unsupported format version.
     pub fn new(mut inner: R) -> Result<Self, DryIceError> {
-        format::read_file_header(&mut inner)?;
+        let (version, _) = format::read_file_header(&mut inner)?;
         Ok(Self {
             inner,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -412,10 +479,14 @@ impl<R: Read> DryIceReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRe
         DryIceReader<R, TwoBitExactCodec, RawQualityCodec, RawNameCodec, NoRecordKey>,
         DryIceError,
     > {
-        format::read_file_header(&mut inner)?;
+        let (version, _) = format::read_file_header(&mut inner)?;
         Ok(DryIceReader {
             inner,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -432,10 +503,14 @@ impl<R: Read> DryIceReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRe
     pub fn with_codecs<S: SequenceCodec, Q: QualityCodec, N: NameCodec>(
         mut inner: R,
     ) -> Result<DryIceReader<R, S, Q, N, NoRecordKey>, DryIceError> {
-        format::read_file_header(&mut inner)?;
+        let (version, _) = format::read_file_header(&mut inner)?;
         Ok(DryIceReader {
             inner,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -454,10 +529,14 @@ impl<R: Read> DryIceReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRe
         mut inner: R,
     ) -> Result<DryIceReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, K2>, DryIceError>
     {
-        format::read_file_header(&mut inner)?;
+        let (version, _) = format::read_file_header(&mut inner)?;
         Ok(DryIceReader {
             inner,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -511,10 +590,14 @@ impl<R: Read> DryIceReader<R> {
     pub fn open<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>(
         mut inner: R,
     ) -> Result<DryIceReader<R, S, Q, N, K>, DryIceError> {
-        format::read_file_header(&mut inner)?;
+        let (version, _) = format::read_file_header(&mut inner)?;
         Ok(DryIceReader {
             inner,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -641,7 +724,7 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     /// Returns an error if advancing to the next record fails or if the key
     /// section is missing or incompatible with `K`.
     pub fn next_key(&mut self) -> Result<Option<K>, DryIceError> {
-        if self.next_record()? {
+        if self.next_record_prepared::<Key>()? {
             Ok(Some(self.record_key()?))
         } else {
             Ok(None)
@@ -654,23 +737,42 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> DryIceReader<R
     where
         P: SelectionPlan,
     {
+        if self.failed {
+            return Err(DryIceError::OperationFailed);
+        }
+        if self.finished {
+            return Ok(false);
+        }
+        self.failed = true;
+        let result = self.advance_prepared::<P>();
+        match &result {
+            Ok(has_record) => {
+                self.failed = false;
+                self.finished = !has_record;
+            },
+            Err(_) => self.current_block = None,
+        }
+        result
+    }
+
+    fn advance_prepared<P: SelectionPlan>(&mut self) -> Result<bool, DryIceError> {
         if let Some(block) = &mut self.current_block
             && block.advance::<S, Q, N, P>()?
         {
             return Ok(true);
         }
-
         loop {
-            if let Some(header) = format::read_block_header(&mut self.inner)? {
-                verify_block_codecs::<S, Q, N>(&header)?;
-                let mut decoder = BlockDecoder::from_header_and_reader(header, &mut self.inner)?;
-                if decoder.advance::<S, Q, N, P>()? {
-                    self.current_block = Some(decoder);
-                    return Ok(true);
-                }
-            } else {
+            let Some(header) = format::read_block_header(&mut self.inner, self.version)? else {
                 self.current_block = None;
                 return Ok(false);
+            };
+            verify_block_codecs::<S, Q, N>(&header)?;
+            let block = self
+                .current_block
+                .get_or_insert_with(|| BlockDecoder::new(header.clone(), self.max_block_bytes));
+            block.load(header, &mut self.inner)?;
+            if block.advance::<S, Q, N, P>()? {
+                return Ok(true);
             }
         }
     }

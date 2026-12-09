@@ -12,7 +12,10 @@ async fn async_write_and_read_default_codecs() {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build_async();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build_async()
+        .expect("writer should build");
 
     for record in &records {
         writer
@@ -55,7 +58,10 @@ async fn async_write_sync_read_interop() {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build_async();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build_async()
+        .expect("writer should build");
 
     for record in &records {
         writer
@@ -83,7 +89,10 @@ async fn sync_write_async_read_interop() {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -104,7 +113,10 @@ async fn sync_write_async_read_interop() {
 #[tokio::test]
 async fn async_empty_file() {
     let mut buf = Vec::new();
-    let writer = DryIceWriter::builder().inner(&mut buf).build_async();
+    let writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build_async()
+        .expect("writer should build");
     writer.finish().await.expect("finish should succeed");
 
     let reader = AsyncDryIceReader::new(buf.as_slice())
@@ -114,7 +126,7 @@ async fn async_empty_file() {
         .into_records()
         .await
         .expect("into_records should succeed");
-    assert!(records.is_empty());
+    assert_eq!(records, []);
 }
 
 #[tokio::test]
@@ -134,7 +146,8 @@ async fn async_multiple_blocks() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .target_block_records(5)
-        .build_async();
+        .build_async()
+        .expect("writer should build");
 
     for record in &records {
         writer

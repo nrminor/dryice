@@ -1,6 +1,7 @@
 [package]
 name = "dryice-node"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -15,3 +16,6 @@ napi-derive = "3.0.0"
 
 [build-dependencies]
 napi-build = "2"
+
+# FFI bindings retain Clippy's default lint groups, without core-only pedantic rules.
+[lints]

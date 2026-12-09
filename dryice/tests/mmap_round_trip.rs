@@ -14,7 +14,10 @@ fn mmap_read_default_codecs() {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -59,7 +62,8 @@ fn mmap_read_multiple_blocks() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .target_block_records(5)
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -82,7 +86,10 @@ fn mmap_read_multiple_blocks() {
 #[test]
 fn mmap_read_empty_file() {
     let mut buf = Vec::new();
-    let writer = DryIceWriter::builder().inner(&mut buf).build();
+    let writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     writer.finish().expect("finish should succeed");
 
     let mut tmpfile = tempfile::NamedTempFile::new().expect("temp file");
@@ -92,5 +99,5 @@ fn mmap_read_empty_file() {
     let file = std::fs::File::open(tmpfile.path()).expect("open temp file");
     let reader = MmapDryIceReader::open(&file).expect("mmap reader should open");
     let records = reader.into_records().expect("into_records should succeed");
-    assert!(records.is_empty());
+    assert_eq!(records, []);
 }

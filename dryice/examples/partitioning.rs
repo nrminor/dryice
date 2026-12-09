@@ -27,7 +27,7 @@ fn main() -> Result<(), dryice::DryIceError> {
         .iter()
         .map(|bucket| {
             let file = bucket.open()?;
-            Ok(DryIceWriter::builder().inner(file).build())
+            DryIceWriter::builder().inner(file).build()
         })
         .collect::<Result<Vec<_>, dryice::DryIceError>>()?;
 

@@ -7,6 +7,7 @@
 !/Cargo.toml
 !/Cargo.lock
 !/justfile
+!/mise.toml
 !/rustfmt.toml
 !/AGENTS.md
 !/README.md
@@ -41,6 +42,7 @@
 !/dryice/src/block/name.rs
 !/dryice/src/block/sequence.rs
 !/dryice/src/config.rs
+!/dryice/src/compression.rs
 !/dryice/src/format.rs
 !/dryice/src/io
 !/dryice/src/io.rs
@@ -68,6 +70,10 @@
 !/dryice/tests/async_round_trip.rs
 !/dryice/tests/mmap_round_trip.rs
 !/dryice/tests/temp.rs
+!/dryice/tests/compression.rs
+!/dryice/tests/format_compatibility.rs
+!/dryice/tests/fixtures
+!/dryice/tests/fixtures/legacy-keyed-v1.dryice
 
 # === Allowed: benchmarks crate ===
 !/benchmarks

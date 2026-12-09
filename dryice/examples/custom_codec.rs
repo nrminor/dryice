@@ -38,9 +38,8 @@ impl SequenceCodec for RunLengthCodec {
         _original_len: usize,
         output: &mut Vec<u8>,
     ) -> Result<(), DryIceError> {
-        for chunk in encoded.chunks_exact(2) {
-            let base = chunk[0];
-            let count = chunk[1];
+        let (pairs, _) = encoded.as_chunks();
+        for &[base, count] in pairs {
             for _ in 0..count {
                 output.push(base);
             }
@@ -68,7 +67,7 @@ fn main() -> Result<(), DryIceError> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut rle_buf)
         .sequence_codec::<RunLengthCodec>()
-        .build();
+        .build()?;
     for record in &records {
         writer.write_record(record)?;
     }
@@ -76,7 +75,7 @@ fn main() -> Result<(), DryIceError> {
 
     // Write with raw for comparison.
     let mut raw_buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut raw_buf).build();
+    let mut writer = DryIceWriter::builder().inner(&mut raw_buf).build()?;
     for record in &records {
         writer.write_record(record)?;
     }

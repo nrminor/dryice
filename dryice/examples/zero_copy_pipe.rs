@@ -26,7 +26,7 @@ fn main() -> Result<(), dryice::DryIceError> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut source_buf)
         .target_block_records(10)
-        .build();
+        .build()?;
     for record in &records {
         writer.write_record(record)?;
     }
@@ -44,7 +44,7 @@ fn main() -> Result<(), dryice::DryIceError> {
     let mut dest_writer = DryIceWriter::builder()
         .inner(&mut dest_buf)
         .target_block_records(20)
-        .build();
+        .build()?;
 
     let mut piped = 0;
     while reader.next_record()? {

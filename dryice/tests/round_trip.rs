@@ -40,7 +40,8 @@ fn round_trip_zero_copy(records: &[SeqRecord], block_size: usize) -> Vec<SeqReco
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .target_block_records(block_size)
-        .build();
+        .build()
+        .expect("writer should build");
 
     for record in records {
         writer
@@ -72,7 +73,8 @@ fn round_trip_iterator(records: &[SeqRecord], block_size: usize) -> Vec<SeqRecor
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .target_block_records(block_size)
-        .build();
+        .build()
+        .expect("writer should build");
 
     for record in records {
         writer
@@ -103,7 +105,8 @@ where
         .inner(&mut buf)
         .record_key::<K>()
         .target_block_records(block_size)
-        .build();
+        .build()
+        .expect("writer should build");
 
     for (record, key) in records.iter().zip(keys.iter()) {
         writer
@@ -174,7 +177,7 @@ fn zero_copy_round_trip_multiple_blocks() {
 #[test]
 fn zero_copy_round_trip_empty_file() {
     let read_back = round_trip_zero_copy(&[], 100);
-    assert!(read_back.is_empty());
+    assert_eq!(read_back, []);
 }
 
 #[test]
@@ -183,7 +186,7 @@ fn zero_copy_round_trip_empty_name() {
         vec![SeqRecord::new(Vec::new(), b"ACGT".to_vec(), b"!!!!".to_vec()).expect("valid record")];
     let read_back = round_trip_zero_copy(&records, 100);
     assert_records_equal(&records, &read_back);
-    assert!(read_back[0].name().is_empty());
+    assert_eq!(read_back[0].name(), b"");
 }
 
 #[test]
@@ -243,7 +246,7 @@ fn iterator_round_trip_multiple_blocks() {
 #[test]
 fn iterator_round_trip_empty_file() {
     let read_back = round_trip_iterator(&[], 100);
-    assert!(read_back.is_empty());
+    assert_eq!(read_back, []);
 }
 
 #[test]
@@ -254,7 +257,10 @@ fn selected_reader_sequence_only_scan() {
     ];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -284,7 +290,11 @@ fn selected_reader_sequence_and_key_scan() {
     let keys = vec![Bytes8Key(*b"key00001"), Bytes8Key(*b"key00002")];
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).bytes8_key().build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .bytes8_key()
+        .build()
+        .expect("writer should build");
     for (record, key) in records.iter().zip(keys.iter()) {
         writer
             .write_record_with_key(record, key)
@@ -317,7 +327,10 @@ fn selected_reader_all_fields_scan() {
         SeqRecord::new(b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec()).expect("valid record");
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     writer.write_record(&record).expect("write should succeed");
     writer.finish().expect("finish should succeed");
 
@@ -351,7 +364,8 @@ fn selected_reader_compact_sequence_only_scan() {
         .two_bit_exact()
         .binned_quality()
         .split_names()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -395,7 +409,8 @@ fn selected_reader_compact_quality_only_scan() {
         .two_bit_exact()
         .binned_quality()
         .split_names()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -433,7 +448,8 @@ fn selected_reader_compact_name_only_scan() {
         .two_bit_exact()
         .binned_quality()
         .split_names()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -474,7 +490,8 @@ fn selected_reader_compact_sequence_and_key_scan() {
         .binned_quality()
         .split_names()
         .bytes8_key()
-        .build();
+        .build()
+        .expect("writer should build");
     for (record, key) in records.iter().zip(keys.iter()) {
         writer
             .write_record_with_key(record, key)
@@ -518,7 +535,8 @@ fn two_bit_exact_sequence_decode_works_with_omitted_qualities() {
         .inner(&mut buf)
         .two_bit_exact()
         .omit_quality()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -552,7 +570,8 @@ fn omitted_sequence_codec_round_trips_empty_sequence() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .omit_sequence()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -584,7 +603,8 @@ fn key_only_round_trip_with_empty_payload() {
         .inner(&mut buf)
         .bytes16_key()
         .empty_payload()
-        .build();
+        .build()
+        .expect("writer should build");
     for key in &keys {
         writer.write_key_only(key).expect("write should succeed");
     }
@@ -616,7 +636,8 @@ fn key_only_round_trip_still_reads_empty_row_fields() {
         .inner(&mut buf)
         .bytes8_key()
         .empty_payload()
-        .build();
+        .build()
+        .expect("writer should build");
     writer
         .write_record_with_key(&EMPTY_RECORD, &key)
         .expect("write should succeed");
@@ -704,7 +725,8 @@ fn prefix_kmer64_round_trips_through_keyed_writer() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .record_key::<PrefixKmer64<5>>()
-        .build();
+        .build()
+        .expect("writer should build");
     writer
         .write_record_with_key(&record, &key)
         .expect("write should succeed");
@@ -733,7 +755,8 @@ fn minimizer64_round_trips_through_key_only_writer() {
         .inner(&mut buf)
         .record_key::<Minimizer64<5, 7>>()
         .empty_payload()
-        .build();
+        .build()
+        .expect("writer should build");
     writer.write_key_only(&key).expect("write should succeed");
     writer.finish().expect("finish should succeed");
 
@@ -767,7 +790,8 @@ fn minimizer_key_builder_convenience_round_trips() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .minimizer_key::<5, 7>()
-        .build();
+        .build()
+        .expect("writer should build");
     writer
         .write_record_with_key(&record, &key)
         .expect("write should succeed");
@@ -799,7 +823,8 @@ fn minimizer_key_default_builder_convenience_round_trips() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .minimizer_key_default()
-        .build();
+        .build()
+        .expect("writer should build");
     writer
         .write_record_with_key(&record, &key)
         .expect("write should succeed");
@@ -823,7 +848,11 @@ fn minimizers_preset_configures_key_only_defaults() {
         .expect("minimizer should exist");
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).minimizers().build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .minimizers()
+        .build()
+        .expect("writer should build");
     writer.write_key_only(&key).expect("write should succeed");
     writer.finish().expect("finish should succeed");
 
@@ -852,7 +881,10 @@ fn zero_copy_reader_to_writer_pipe() {
 
     // Write original records.
     let mut buf1 = Vec::new();
-    let mut writer1 = DryIceWriter::builder().inner(&mut buf1).build();
+    let mut writer1 = DryIceWriter::builder()
+        .inner(&mut buf1)
+        .build()
+        .expect("writer should build");
     for record in &records {
         writer1.write_record(record).expect("write should succeed");
     }
@@ -861,7 +893,10 @@ fn zero_copy_reader_to_writer_pipe() {
     // Pipe through reader -> writer with zero-copy.
     let mut buf2 = Vec::new();
     let mut reader = DryIceReader::new(buf1.as_slice()).expect("reader should open");
-    let mut writer2 = DryIceWriter::builder().inner(&mut buf2).build();
+    let mut writer2 = DryIceWriter::builder()
+        .inner(&mut buf2)
+        .build()
+        .expect("writer should build");
     while reader.next_record().expect("next_record should succeed") {
         writer2
             .write_record(&reader)
@@ -898,7 +933,8 @@ fn keyed_round_trip_with_built_in_bytes16_key_helpers() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .bytes16_key()
-        .build();
+        .build()
+        .expect("writer should build");
 
     writer
         .write_record_with_key(&records[0], &keys[0])
@@ -976,7 +1012,10 @@ fn writer_rejects_mismatched_record() {
     }
 
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     let result = writer.write_record(&BadRecord);
     assert!(
         result.is_err(),
@@ -1005,21 +1044,43 @@ fn reader_rejects_truncated_header() {
 }
 
 #[test]
-fn from_options_rejects_target_bytes() {
+fn from_options_supports_target_bytes() {
     let options = DryIceWriterOptions {
         layout: BlockLayoutOptions {
-            block_size: BlockSizePolicy::TargetBytes(4096),
+            block_size: BlockSizePolicy::TargetBytes(1),
         },
+        ..Default::default()
     };
 
-    let buf = Vec::new();
-    let result = DryIceWriter::<_, RawAsciiCodec, RawQualityCodec, RawNameCodec, _>::from_options(
-        buf, &options,
-    );
-    assert!(
-        result.is_err(),
-        "from_options should reject TargetBytes block size policy"
-    );
+    let expected = vec![
+        SeqRecord::new(b"first".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec())
+            .expect("valid record"),
+        SeqRecord::new(
+            b"second".to_vec(),
+            b"TGCATGCA".to_vec(),
+            b"########".to_vec(),
+        )
+        .expect("valid record"),
+    ];
+    let mut buf = Vec::new();
+    let mut writer =
+        DryIceWriter::<_, RawAsciiCodec, RawQualityCodec, RawNameCodec, _>::from_options(
+            &mut buf, &options,
+        )
+        .expect("byte-target writer should build");
+    for record in &expected {
+        writer
+            .write_record(record)
+            .expect("record should be written");
+    }
+    writer.finish().expect("writer should finish");
+
+    let actual = DryIceReader::new(buf.as_slice())
+        .expect("reader should open")
+        .into_records()
+        .collect::<Result<Vec<_>, _>>()
+        .expect("records should decode");
+    assert_records_equal(&expected, &actual);
 }
 
 /// Generate a valid `SeqRecord` with arbitrary byte content.
@@ -1060,7 +1121,8 @@ fn round_trip_two_bit_exact(records: &[SeqRecord], block_size: usize) -> Vec<Seq
         .inner(&mut buf)
         .two_bit_exact()
         .target_block_records(block_size)
-        .build();
+        .build()
+        .expect("writer should build");
 
     for record in records {
         writer
@@ -1149,7 +1211,8 @@ fn binned_quality_round_trip() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .binned_quality()
-        .build();
+        .build()
+        .expect("writer should build");
 
     for record in &records {
         writer.write_record(record).expect("write should succeed");
@@ -1194,7 +1257,8 @@ fn binned_quality_is_lossy() {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .binned_quality()
-        .build();
+        .build()
+        .expect("writer should build");
 
     writer
         .write_record(&records[0])
@@ -1229,7 +1293,8 @@ fn two_bit_exact_with_binned_quality_round_trip() {
         .inner(&mut buf)
         .two_bit_exact()
         .binned_quality()
-        .build();
+        .build()
+        .expect("writer should build");
 
     writer
         .write_record(&records[0])

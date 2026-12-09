@@ -1,231 +1,289 @@
 //! Block assembly from incoming records.
-
-use std::marker::PhantomData;
-
+use super::index::RecordIndexEntry;
 use crate::{
     block::{
         header::{BlockHeader, ByteRange},
         name::{NameCodec, OmittedNameCodec},
         quality::{OmittedQualityCodec, QualityCodec},
-        sequence::SequenceCodec,
+        sequence::{OmittedSequenceCodec, SequenceCodec},
     },
+    compression::{BlockCompression, SectionBuffers},
+    config::{BlockSizePolicy, DryIceWriterOptions},
     error::DryIceError,
-    format,
     key::RecordKey,
     record::SeqRecordLike,
 };
-
-use super::index::RecordIndexEntry;
-
-/// Size of a serialized [`RecordIndexEntry`] in bytes (6 × u32).
-const INDEX_ENTRY_SIZE: u64 = 24;
+use std::marker::PhantomData;
 
 fn to_u32(value: usize, field: &'static str) -> Result<u32, DryIceError> {
     u32::try_from(value).map_err(|_| DryIceError::SectionOverflow { field })
 }
 
-/// Configuration needed to construct a [`BlockBuilder`].
 pub(crate) struct BlockBuilderConfig {
     pub record_key_width: Option<u16>,
     pub record_key_tag: Option<[u8; 16]>,
-    pub target_records: usize,
+    pub options: DryIceWriterOptions,
 }
 
-/// Accumulates records into a single block's worth of data.
-///
-/// Generic over sequence, quality, and name codec types for full
-/// inlining of codec encode paths — no function pointer indirection.
 pub(crate) struct BlockBuilder<S: SequenceCodec, Q: QualityCodec, N: NameCodec> {
     index: Vec<RecordIndexEntry>,
-    name_bytes: Vec<u8>,
-    sequence_bytes: Vec<u8>,
-    quality_bytes: Vec<u8>,
-    record_key_bytes: Option<Vec<u8>>,
-    record_key_width: u16,
-    record_key_tag: [u8; 16],
-    target_records: usize,
-    _codec: PhantomData<S>,
-    _quality: PhantomData<Q>,
-    _name: PhantomData<N>,
+    index_bytes: Vec<u8>,
+    names: SectionBuffers,
+    sequences: SectionBuffers,
+    qualities: SectionBuffers,
+    keys: Option<Vec<u8>>,
+    width: u16,
+    tag: [u8; 16],
+    options: DryIceWriterOptions,
+    compression: BlockCompression,
+    _codec: PhantomData<(S, Q, N)>,
 }
-
 impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
-    /// Create a new block builder from the given configuration.
-    pub fn new(config: &BlockBuilderConfig) -> Self {
-        Self {
-            index: Vec::with_capacity(config.target_records),
-            name_bytes: Vec::new(),
-            sequence_bytes: Vec::new(),
-            quality_bytes: Vec::new(),
-            record_key_bytes: config.record_key_width.map(|_| Vec::new()),
-            record_key_width: config.record_key_width.unwrap_or(0),
-            record_key_tag: config.record_key_tag.unwrap_or([0; 16]),
-            target_records: config.target_records,
+    pub fn new(config: BlockBuilderConfig) -> Result<Self, DryIceError> {
+        config.options.validate()?;
+        let compression =
+            BlockCompression::new(config.options.compression, config.options.max_block_bytes)?;
+        let capacity = match config.options.layout.block_size {
+            BlockSizePolicy::TargetRecords(n) => n.min(config.options.max_block_bytes / 24),
+            BlockSizePolicy::TargetBytes(_) => 0,
+        };
+        Ok(Self {
+            index: Vec::with_capacity(capacity),
+            index_bytes: Vec::new(),
+            names: SectionBuffers::default(),
+            sequences: SectionBuffers::default(),
+            qualities: SectionBuffers::default(),
+            keys: config.record_key_width.map(|_| Vec::new()),
+            width: config.record_key_width.unwrap_or(0),
+            tag: config.record_key_tag.unwrap_or([0; 16]),
+            options: config.options,
+            compression,
             _codec: PhantomData,
-            _quality: PhantomData,
-            _name: PhantomData,
-        }
+        })
     }
-
-    /// Append a record's data into the block-local buffers.
+    fn logical_size(&self) -> u64 {
+        (self.index.len() as u64)
+            .saturating_mul(24)
+            .saturating_add(self.names.encoded.len() as u64)
+            .saturating_add(self.sequences.encoded.len() as u64)
+            .saturating_add(self.qualities.encoded.len() as u64)
+            .saturating_add(self.keys.as_ref().map_or(0, |v| v.len() as u64))
+    }
     pub fn push_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
-        self.push_record_impl(record)
+        debug_assert!(self.keys.is_none());
+        self.push(record, |_| {})
     }
-
-    /// Append a record and its accelerator key into the block-local buffers.
     pub fn push_record_with_key<R: SeqRecordLike, K: RecordKey>(
         &mut self,
         record: &R,
         key: &K,
     ) -> Result<(), DryIceError> {
-        debug_assert_eq!(self.record_key_width, K::WIDTH);
-        debug_assert_eq!(self.record_key_tag, K::TYPE_TAG);
-
-        self.push_record_impl(record)?;
-
-        let key_bytes = self
-            .record_key_bytes
-            .as_mut()
-            .ok_or(DryIceError::MissingRecordKeySection)?;
-        let start = key_bytes.len();
-        let width = usize::from(K::WIDTH);
-        key_bytes.resize(start + width, 0);
-        key.encode_into(&mut key_bytes[start..start + width]);
-
-        Ok(())
+        debug_assert_eq!(self.width, K::WIDTH);
+        debug_assert_eq!(self.tag, K::TYPE_TAG);
+        self.push(record, |bytes| key.encode_into(bytes))
     }
-
-    fn push_record_impl<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
-        let name = record.name();
-        let raw_sequence = record.sequence();
-        let quality = record.quality();
-
-        if raw_sequence.len() != quality.len() {
-            return Err(DryIceError::MismatchedSequenceAndQualityLengths {
-                sequence_len: raw_sequence.len(),
-                quality_len: quality.len(),
-            });
+    fn push<R: SeqRecordLike>(
+        &mut self,
+        record: &R,
+        encode_key: impl FnOnce(&mut [u8]),
+    ) -> Result<(), DryIceError> {
+        let lengths = (
+            self.names.encoded.len(),
+            self.sequences.encoded.len(),
+            self.qualities.encoded.len(),
+            self.index.len(),
+            self.keys.as_ref().map_or(0, Vec::len),
+        );
+        let result = (|| {
+            let name = record.name();
+            let seq = record.sequence();
+            let qual = record.quality();
+            if seq.len() != qual.len() {
+                return Err(DryIceError::MismatchedSequenceAndQualityLengths {
+                    sequence_len: seq.len(),
+                    quality_len: qual.len(),
+                });
+            }
+            if S::TYPE_TAG == OmittedSequenceCodec::TYPE_TAG && !seq.is_empty() {
+                return Err(DryIceError::InvalidSequenceInput {
+                    message: "omitted sequence requires empty input",
+                });
+            }
+            let entry = RecordIndexEntry {
+                name_offset: to_u32(lengths.0, "name section offset")?,
+                name_len: to_u32(name.len(), "original name length")?,
+                sequence_offset: to_u32(lengths.1, "sequence section offset")?,
+                sequence_len: to_u32(seq.len(), "original sequence length")?,
+                quality_offset: to_u32(lengths.2, "quality section offset")?,
+                quality_len: to_u32(qual.len(), "original quality length")?,
+            };
+            to_u32(
+                lengths
+                    .3
+                    .checked_add(1)
+                    .ok_or(DryIceError::SectionOverflow {
+                        field: "record count",
+                    })?,
+                "record count",
+            )?;
+            let minimum = self
+                .logical_size()
+                .saturating_add(24)
+                .saturating_add(u64::from(self.width));
+            if minimum > self.options.max_block_bytes as u64 {
+                return Err(DryIceError::BlockLimitExceeded {
+                    limit: self.options.max_block_bytes,
+                    actual: minimum,
+                });
+            }
+            N::encode_into(name, &mut self.names.encoded)?;
+            S::encode_into(seq, &mut self.sequences.encoded)?;
+            Q::encode_into(qual, &mut self.qualities.encoded)?;
+            to_u32(self.names.encoded.len(), "name section length")?;
+            to_u32(self.sequences.encoded.len(), "sequence section length")?;
+            to_u32(self.qualities.encoded.len(), "quality section length")?;
+            self.index.push(entry);
+            if let Some(dst) = &mut self.keys {
+                let end = lengths.4.checked_add(usize::from(self.width)).ok_or(
+                    DryIceError::SectionOverflow {
+                        field: "record keys",
+                    },
+                )?;
+                dst.resize(end, 0);
+                encode_key(&mut dst[lengths.4..end]);
+            }
+            let actual = self.logical_size();
+            if actual > self.options.max_block_bytes as u64 {
+                return Err(DryIceError::BlockLimitExceeded {
+                    limit: self.options.max_block_bytes,
+                    actual,
+                });
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.names.encoded.truncate(lengths.0);
+            self.sequences.encoded.truncate(lengths.1);
+            self.qualities.encoded.truncate(lengths.2);
+            self.index.truncate(lengths.3);
+            if let Some(keys) = &mut self.keys {
+                keys.truncate(lengths.4);
+            }
         }
-
-        let name_offset = to_u32(self.name_bytes.len(), "name section offset")?;
-        let sequence_offset = to_u32(self.sequence_bytes.len(), "sequence section offset")?;
-        let quality_offset = to_u32(self.quality_bytes.len(), "quality section offset")?;
-
-        N::encode_into(name, &mut self.name_bytes)?;
-
-        S::encode_into(raw_sequence, &mut self.sequence_bytes)?;
-
-        Q::encode_into(quality, &mut self.quality_bytes)?;
-
-        self.index.push(RecordIndexEntry {
-            name_offset,
-            name_len: to_u32(name.len(), "original name length")?,
-            sequence_offset,
-            sequence_len: to_u32(raw_sequence.len(), "original sequence length")?,
-            quality_offset,
-            quality_len: to_u32(quality.len(), "original quality length")?,
-        });
-
-        Ok(())
+        result
     }
-
+    pub fn checkpoint(&self) -> (usize, usize, usize, usize, usize) {
+        (
+            self.names.encoded.len(),
+            self.sequences.encoded.len(),
+            self.qualities.encoded.len(),
+            self.index.len(),
+            self.keys.as_ref().map_or(0, Vec::len),
+        )
+    }
+    pub fn rollback(&mut self, p: (usize, usize, usize, usize, usize)) {
+        self.names.encoded.truncate(p.0);
+        self.sequences.encoded.truncate(p.1);
+        self.qualities.encoded.truncate(p.2);
+        self.index.truncate(p.3);
+        if let Some(keys) = &mut self.keys {
+            keys.truncate(p.4);
+        }
+    }
     pub fn should_flush(&self) -> bool {
-        self.index.len() >= self.target_records
+        match self.options.layout.block_size {
+            BlockSizePolicy::TargetRecords(n) => self.index.len() >= n,
+            BlockSizePolicy::TargetBytes(n) => self.logical_size() >= n as u64,
+        }
     }
-
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
-
-    pub fn write_block<W: std::io::Write>(&mut self, writer: &mut W) -> Result<(), DryIceError> {
-        let record_count = to_u32(self.index.len(), "record count")?;
-
-        let index_len = u64::try_from(self.index.len()).expect("index length should fit in u64")
-            * INDEX_ENTRY_SIZE;
-        let name_len =
-            u64::try_from(self.name_bytes.len()).expect("name section length should fit in u64");
-        let seq_len = u64::try_from(self.sequence_bytes.len())
-            .expect("sequence section length should fit in u64");
-        let qual_len = u64::try_from(self.quality_bytes.len())
-            .expect("quality section length should fit in u64");
-        let key_len = self.record_key_bytes.as_ref().map_or(0, |bytes| {
-            u64::try_from(bytes.len()).expect("record-key section length should fit in u64")
-        });
-
-        let index_offset: u64 = 0;
-        let names_offset = index_offset + index_len;
-        let sequences_offset = names_offset + name_len;
-        let qualities_offset = sequences_offset + seq_len;
-        let record_keys_offset = qualities_offset + qual_len;
-
-        let quality_omitted = Q::TYPE_TAG == <OmittedQualityCodec as QualityCodec>::TYPE_TAG;
-        let names_omitted = N::TYPE_TAG == <OmittedNameCodec as NameCodec>::TYPE_TAG;
-
+    pub fn prepare(&mut self) -> Result<BlockHeader, DryIceError> {
+        let encodings = [
+            self.compression.encode(&mut self.names)?,
+            self.compression.encode(&mut self.sequences)?,
+            self.compression.encode(&mut self.qualities)?,
+        ];
+        self.index_bytes.clear();
+        for e in &self.index {
+            for v in [
+                e.name_offset,
+                e.name_len,
+                e.sequence_offset,
+                e.sequence_len,
+                e.quality_offset,
+                e.quality_len,
+            ] {
+                self.index_bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let index_len = self.index_bytes.len() as u64;
+        let names_len = self.names.stored(encodings[0].format).len() as u64;
+        let seq_len = self.sequences.stored(encodings[1].format).len() as u64;
+        let qual_len = self.qualities.stored(encodings[2].format).len() as u64;
+        let key_len = self.keys.as_ref().map_or(0, |v| v.len() as u64);
+        let names_offset = index_len;
+        let seq_offset = names_offset + names_len;
+        let qual_offset = seq_offset + seq_len;
+        let key_offset = qual_offset + qual_len;
         let header = BlockHeader {
-            record_count,
+            record_count: to_u32(self.index.len(), "record count")?,
             sequence_codec_tag: S::TYPE_TAG,
             quality_codec_tag: Q::TYPE_TAG,
             name_codec_tag: N::TYPE_TAG,
-            record_key_width: self.record_key_width,
-            record_key_tag: self.record_key_tag,
+            record_key_width: self.width,
+            record_key_tag: self.tag,
             index: ByteRange {
-                offset: index_offset,
+                offset: 0,
                 len: index_len,
             },
-            names: if names_omitted {
+            names: if N::TYPE_TAG == OmittedNameCodec::TYPE_TAG {
                 None
             } else {
                 Some(ByteRange {
                     offset: names_offset,
-                    len: name_len,
+                    len: names_len,
                 })
             },
             sequences: ByteRange {
-                offset: sequences_offset,
+                offset: seq_offset,
                 len: seq_len,
             },
-            qualities: if quality_omitted {
+            qualities: if Q::TYPE_TAG == OmittedQualityCodec::TYPE_TAG {
                 None
             } else {
                 Some(ByteRange {
-                    offset: qualities_offset,
+                    offset: qual_offset,
                     len: qual_len,
                 })
             },
-            record_keys: self.record_key_bytes.as_ref().map(|_| ByteRange {
-                offset: record_keys_offset,
+            record_keys: self.keys.as_ref().map(|_| ByteRange {
+                offset: key_offset,
                 len: key_len,
             }),
+            encodings,
         };
-
-        format::write_block_header(writer, &header)?;
-
-        for entry in &self.index {
-            let mut buf = [0u8; 24];
-            buf[0..4].copy_from_slice(&entry.name_offset.to_le_bytes());
-            buf[4..8].copy_from_slice(&entry.name_len.to_le_bytes());
-            buf[8..12].copy_from_slice(&entry.sequence_offset.to_le_bytes());
-            buf[12..16].copy_from_slice(&entry.sequence_len.to_le_bytes());
-            buf[16..20].copy_from_slice(&entry.quality_offset.to_le_bytes());
-            buf[20..24].copy_from_slice(&entry.quality_len.to_le_bytes());
-            writer.write_all(&buf)?;
-        }
-
-        writer.write_all(&self.name_bytes)?;
-        writer.write_all(&self.sequence_bytes)?;
-        writer.write_all(&self.quality_bytes)?;
-        if let Some(bytes) = &self.record_key_bytes {
-            writer.write_all(bytes)?;
-        }
-
+        header.validate_layout(self.options.max_block_bytes)?;
+        Ok(header)
+    }
+    pub fn slices<'a>(&'a self, header: &BlockHeader) -> [&'a [u8]; 5] {
+        [
+            &self.index_bytes,
+            self.names.stored(header.encodings[0].format),
+            self.sequences.stored(header.encodings[1].format),
+            self.qualities.stored(header.encodings[2].format),
+            self.keys.as_deref().unwrap_or(&[]),
+        ]
+    }
+    pub fn clear(&mut self) {
         self.index.clear();
-        self.name_bytes.clear();
-        self.sequence_bytes.clear();
-        self.quality_bytes.clear();
-        if let Some(bytes) = &mut self.record_key_bytes {
-            bytes.clear();
+        self.index_bytes.clear();
+        self.names.clear();
+        self.sequences.clear();
+        self.qualities.clear();
+        if let Some(keys) = &mut self.keys {
+            keys.clear();
         }
-
-        Ok(())
     }
 }

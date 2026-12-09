@@ -11,6 +11,8 @@ use crate::{
         quality::{QualityCodec, RawQualityCodec},
         sequence::{RawAsciiCodec, SequenceCodec},
     },
+    compression::Compression,
+    config::DryIceWriterOptions,
     error::DryIceError,
     key::{NoRecordKey, RecordKey},
     record::SeqRecordLike,
@@ -21,7 +23,7 @@ use super::format as async_format;
 /// Async writer for the `dryice` block-oriented format.
 ///
 /// This is the async counterpart of [`DryIceWriter`](crate::DryIceWriter).
-/// Block building and codec encoding are synchronous; only the I/O
+/// Block building, codec encoding, and compression run synchronously on the calling task; only the I/O
 /// operations (header writes, block flushes) are async.
 pub struct AsyncDryIceWriter<
     W,
@@ -32,7 +34,8 @@ pub struct AsyncDryIceWriter<
 > {
     inner: W,
     block_builder: BlockBuilder<S, Q, N>,
-    flush_buf: Vec<u8>,
+    version: u16,
+    poisoned: bool,
     header_written: bool,
     _key: PhantomData<K>,
 }
@@ -40,38 +43,50 @@ pub struct AsyncDryIceWriter<
 impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     AsyncDryIceWriter<W, S, Q, N, NoRecordKey>
 {
-    pub(crate) fn new_unkeyed(inner: W, target_block_records: usize) -> Self {
-        let block_builder = BlockBuilder::new(&BlockBuilderConfig {
+    pub(crate) fn new_unkeyed(inner: W, options: DryIceWriterOptions) -> Result<Self, DryIceError> {
+        let version = if options.compression == Compression::None {
+            1
+        } else {
+            2
+        };
+        let block_builder = BlockBuilder::new(BlockBuilderConfig {
             record_key_width: None,
             record_key_tag: None,
-            target_records: target_block_records,
-        });
-        Self {
+            options,
+        })?;
+        Ok(Self {
             inner,
             block_builder,
-            flush_buf: Vec::new(),
+            version,
+            poisoned: false,
             header_written: false,
             _key: PhantomData,
-        }
+        })
     }
 }
 
 impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     AsyncDryIceWriter<W, S, Q, N, K>
 {
-    pub(crate) fn new_keyed(inner: W, target_block_records: usize) -> Self {
-        let block_builder = BlockBuilder::new(&BlockBuilderConfig {
+    pub(crate) fn new_keyed(inner: W, options: DryIceWriterOptions) -> Result<Self, DryIceError> {
+        let version = if options.compression == Compression::None {
+            1
+        } else {
+            2
+        };
+        let block_builder = BlockBuilder::new(BlockBuilderConfig {
             record_key_width: Some(K::WIDTH),
             record_key_tag: Some(K::TYPE_TAG),
-            target_records: target_block_records,
-        });
-        Self {
+            options,
+        })?;
+        Ok(Self {
             inner,
             block_builder,
-            flush_buf: Vec::new(),
+            version,
+            poisoned: false,
             header_written: false,
             _key: PhantomData,
-        }
+        })
     }
 }
 
@@ -86,9 +101,13 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     /// I/O error occurs during a block flush.
     pub async fn write_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
         self.ensure_header_written().await?;
+        let checkpoint = self.block_builder.checkpoint();
         self.block_builder.push_record(record)?;
-        if self.block_builder.should_flush() {
-            self.flush_block().await?;
+        if self.block_builder.should_flush()
+            && let Err(error) = self.flush_block().await
+        {
+            self.block_builder.rollback(checkpoint);
+            return Err(error);
         }
         Ok(())
     }
@@ -109,9 +128,13 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
         key: &K,
     ) -> Result<(), DryIceError> {
         self.ensure_header_written().await?;
+        let checkpoint = self.block_builder.checkpoint();
         self.block_builder.push_record_with_key(record, key)?;
-        if self.block_builder.should_flush() {
-            self.flush_block().await?;
+        if self.block_builder.should_flush()
+            && let Err(error) = self.flush_block().await
+        {
+            self.block_builder.rollback(checkpoint);
+            return Err(error);
         }
         Ok(())
     }
@@ -135,17 +158,38 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
     }
 
     async fn ensure_header_written(&mut self) -> Result<(), DryIceError> {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
         if !self.header_written {
-            async_format::write_file_header(&mut self.inner).await?;
+            self.poisoned = true;
+            async_format::write_file_header(&mut self.inner, self.version).await?;
             self.header_written = true;
+            self.poisoned = false;
         }
         Ok(())
     }
 
     async fn flush_block(&mut self) -> Result<(), DryIceError> {
-        self.flush_buf.clear();
-        self.block_builder.write_block(&mut self.flush_buf)?;
-        self.inner.write_all(&self.flush_buf).await?;
+        let header = match self.block_builder.prepare() {
+            Ok(header) => header,
+            Err(e) => {
+                if matches!(
+                    e,
+                    DryIceError::CompressionFailure | DryIceError::OperationFailed
+                ) {
+                    self.poisoned = true;
+                }
+                return Err(e);
+            },
+        };
+        self.poisoned = true;
+        async_format::write_block_header(&mut self.inner, &header, self.version).await?;
+        for bytes in self.block_builder.slices(&header) {
+            self.inner.write_all(bytes).await?;
+        }
+        self.block_builder.clear();
+        self.poisoned = false;
         Ok(())
     }
 }

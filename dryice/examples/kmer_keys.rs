@@ -22,7 +22,7 @@ fn main() -> Result<(), dryice::DryIceError> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .minimizers_with_sequences()
-        .build();
+        .build()?;
 
     // Equivalent builder choices:
     //   .minimizer_key_default()
@@ -53,7 +53,7 @@ fn main() -> Result<(), dryice::DryIceError> {
     let _writer = DryIceWriter::builder()
         .inner(Vec::new())
         .minimizer_key::<31, 15>()
-        .build();
+        .build()?;
 
     let _key = Minimizer64::<31, 15>::try_from_sequence(record.sequence())?;
 

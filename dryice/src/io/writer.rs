@@ -11,7 +11,8 @@ use crate::{
             OmittedSequenceCodec, RawAsciiCodec, SequenceCodec, TwoBitExactCodec, TwoBitLossyNCodec,
         },
     },
-    config::{BlockLayoutOptions, BlockSizePolicy, DryIceWriterOptions},
+    compression::Compression,
+    config::{BlockSizePolicy, DryIceWriterOptions},
     error::DryIceError,
     format,
     key::{Bytes8Key, Bytes16Key, Minimizer64, NoRecordKey, PrefixKmer64, RecordKey},
@@ -30,7 +31,7 @@ pub struct DryIceWriterBuilder<
     K = NoRecordKey,
 > {
     inner: W,
-    target_block_records: usize,
+    options: DryIceWriterOptions,
     _codec: PhantomData<S>,
     _quality: PhantomData<Q>,
     _name: PhantomData<N>,
@@ -41,7 +42,7 @@ impl DryIceWriterBuilder<MissingInner, RawAsciiCodec, RawQualityCodec, RawNameCo
     fn new() -> Self {
         Self {
             inner: MissingInner,
-            target_block_records: 8192,
+            options: DryIceWriterOptions::default(),
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -54,7 +55,25 @@ impl<W, S, Q, N, K> DryIceWriterBuilder<W, S, Q, N, K> {
     /// Set the block size policy in records.
     #[must_use]
     pub fn target_block_records(mut self, n: usize) -> Self {
-        self.target_block_records = n;
+        self.options.layout.block_size = BlockSizePolicy::TargetRecords(n);
+        self
+    }
+    /// Set the soft logical payload target in bytes.
+    #[must_use]
+    pub fn target_block_bytes(mut self, n: usize) -> Self {
+        self.options.layout.block_size = BlockSizePolicy::TargetBytes(n);
+        self
+    }
+    /// Select independent field-section compression.
+    #[must_use]
+    pub fn compression(mut self, compression: Compression) -> Self {
+        self.options.compression = compression;
+        self
+    }
+    /// Set the separate logical and stored block payload ceiling.
+    #[must_use]
+    pub fn max_block_bytes(mut self, n: usize) -> Self {
+        self.options.max_block_bytes = n;
         self
     }
 }
@@ -65,7 +84,7 @@ impl<S, Q, N, K> DryIceWriterBuilder<MissingInner, S, Q, N, K> {
     pub fn inner<W>(self, inner: W) -> DryIceWriterBuilder<W, S, Q, N, K> {
         DryIceWriterBuilder {
             inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -80,7 +99,7 @@ impl<W, Q, N, K> DryIceWriterBuilder<W, RawAsciiCodec, Q, N, K> {
     pub fn sequence_codec<S: SequenceCodec>(self) -> DryIceWriterBuilder<W, S, Q, N, K> {
         DryIceWriterBuilder {
             inner: self.inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -124,7 +143,7 @@ impl<W, K> DryIceWriterBuilder<W, RawAsciiCodec, RawQualityCodec, RawNameCodec, 
     {
         DryIceWriterBuilder {
             inner: self.inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -139,7 +158,7 @@ impl<W, S, N, K> DryIceWriterBuilder<W, S, RawQualityCodec, N, K> {
     pub fn quality_codec<Q: QualityCodec>(self) -> DryIceWriterBuilder<W, S, Q, N, K> {
         DryIceWriterBuilder {
             inner: self.inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -166,7 +185,7 @@ impl<W, S, Q, K> DryIceWriterBuilder<W, S, Q, RawNameCodec, K> {
     pub fn name_codec<N: NameCodec>(self) -> DryIceWriterBuilder<W, S, Q, N, K> {
         DryIceWriterBuilder {
             inner: self.inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -193,7 +212,7 @@ impl<W, S, Q, N> DryIceWriterBuilder<W, S, Q, N, NoRecordKey> {
     pub fn record_key<K: RecordKey>(self) -> DryIceWriterBuilder<W, S, Q, N, K> {
         DryIceWriterBuilder {
             inner: self.inner,
-            target_block_records: self.target_block_records,
+            options: self.options,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -364,9 +383,8 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     DryIceWriterBuilder<W, S, Q, N, NoRecordKey>
 {
     /// Build an unkeyed writer.
-    #[must_use]
-    pub fn build(self) -> DryIceWriter<W, S, Q, N, NoRecordKey> {
-        DryIceWriter::new_unkeyed(self.inner, self.target_block_records)
+    pub fn build(self) -> Result<DryIceWriter<W, S, Q, N, NoRecordKey>, DryIceError> {
+        DryIceWriter::new_unkeyed(self.inner, self.options)
     }
 }
 
@@ -374,9 +392,8 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     DryIceWriterBuilder<W, S, Q, N, K>
 {
     /// Build a keyed writer.
-    #[must_use]
-    pub fn build(self) -> DryIceWriter<W, S, Q, N, K> {
-        DryIceWriter::new_keyed(self.inner, self.target_block_records)
+    pub fn build(self) -> Result<DryIceWriter<W, S, Q, N, K>, DryIceError> {
+        DryIceWriter::new_keyed(self.inner, self.options)
     }
 }
 
@@ -385,9 +402,10 @@ impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     DryIceWriterBuilder<W, S, Q, N, NoRecordKey>
 {
     /// Build an unkeyed async writer.
-    #[must_use]
-    pub fn build_async(self) -> crate::async_io::AsyncDryIceWriter<W, S, Q, N, NoRecordKey> {
-        crate::async_io::AsyncDryIceWriter::new_unkeyed(self.inner, self.target_block_records)
+    pub fn build_async(
+        self,
+    ) -> Result<crate::async_io::AsyncDryIceWriter<W, S, Q, N, NoRecordKey>, DryIceError> {
+        crate::async_io::AsyncDryIceWriter::new_unkeyed(self.inner, self.options)
     }
 }
 
@@ -396,9 +414,10 @@ impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     DryIceWriterBuilder<W, S, Q, N, K>
 {
     /// Build a keyed async writer.
-    #[must_use]
-    pub fn build_async(self) -> crate::async_io::AsyncDryIceWriter<W, S, Q, N, K> {
-        crate::async_io::AsyncDryIceWriter::new_keyed(self.inner, self.target_block_records)
+    pub fn build_async(
+        self,
+    ) -> Result<crate::async_io::AsyncDryIceWriter<W, S, Q, N, K>, DryIceError> {
+        crate::async_io::AsyncDryIceWriter::new_keyed(self.inner, self.options)
     }
 }
 
@@ -411,7 +430,8 @@ pub struct DryIceWriter<
     K = NoRecordKey,
 > {
     inner: W,
-    target_block_records: usize,
+    options: DryIceWriterOptions,
+    poisoned: bool,
     block_builder: BlockBuilder<S, Q, N>,
     header_written: bool,
     _key: PhantomData<K>,
@@ -428,49 +448,62 @@ impl DryIceWriter<MissingInner, RawAsciiCodec, RawQualityCodec, RawNameCodec, No
 }
 
 impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec> DryIceWriter<W, S, Q, N, NoRecordKey> {
-    fn new_unkeyed(inner: W, target_block_records: usize) -> Self {
-        let block_builder = BlockBuilder::new(&BlockBuilderConfig {
+    fn new_unkeyed(inner: W, options: DryIceWriterOptions) -> Result<Self, DryIceError> {
+        let block_builder = BlockBuilder::new(BlockBuilderConfig {
             record_key_width: None,
             record_key_tag: None,
-            target_records: target_block_records,
-        });
-
-        Self {
+            options: options.clone(),
+        })?;
+        Ok(Self {
             inner,
-            target_block_records,
+            options,
+            poisoned: false,
             block_builder,
             header_written: false,
             _key: PhantomData,
-        }
+        })
     }
 }
 
 impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey> DryIceWriter<W, S, Q, N, K> {
-    fn new_keyed(inner: W, target_block_records: usize) -> Self {
-        let block_builder = BlockBuilder::new(&BlockBuilderConfig {
+    fn new_keyed(inner: W, options: DryIceWriterOptions) -> Result<Self, DryIceError> {
+        let block_builder = BlockBuilder::new(BlockBuilderConfig {
             record_key_width: Some(K::WIDTH),
             record_key_tag: Some(K::TYPE_TAG),
-            target_records: target_block_records,
-        });
-
-        Self {
+            options: options.clone(),
+        })?;
+        Ok(Self {
             inner,
-            target_block_records,
+            options,
+            poisoned: false,
             block_builder,
             header_written: false,
             _key: PhantomData,
-        }
+        })
     }
 }
 
 impl<W, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> DryIceWriter<W, S, Q, N, K> {
+    fn version(&self) -> u16 {
+        if self.options.compression == Compression::None {
+            1
+        } else {
+            2
+        }
+    }
     fn ensure_header_written(&mut self) -> Result<(), DryIceError>
     where
         W: Write,
     {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
         if !self.header_written {
-            format::write_file_header(&mut self.inner)?;
+            self.poisoned = true;
+            let version = self.version();
+            format::write_file_header(&mut self.inner, version)?;
             self.header_written = true;
+            self.poisoned = false;
         }
         Ok(())
     }
@@ -485,26 +518,13 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     ///
     /// Returns an error if the options request an unsupported block-size policy.
     pub fn from_options(inner: W, options: &DryIceWriterOptions) -> Result<Self, DryIceError> {
-        let target_block_records = match options.layout.block_size {
-            BlockSizePolicy::TargetRecords(n) => n,
-            BlockSizePolicy::TargetBytes(_) => {
-                return Err(DryIceError::InvalidWriterConfiguration(
-                    "TargetBytes block size policy is not yet supported",
-                ));
-            },
-        };
-
-        Ok(Self::new_unkeyed(inner, target_block_records))
+        Self::new_unkeyed(inner, options.clone())
     }
 
     /// Assemble the current configuration into an options struct.
     #[must_use]
     pub fn options(&self) -> DryIceWriterOptions {
-        DryIceWriterOptions {
-            layout: BlockLayoutOptions {
-                block_size: BlockSizePolicy::TargetRecords(self.target_block_records),
-            },
-        }
+        self.options.clone()
     }
 
     /// Write a single sequencing record to an unkeyed writer.
@@ -515,10 +535,14 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     /// be written, or if flushing the current block fails.
     pub fn write_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
         self.ensure_header_written()?;
+        let checkpoint = self.block_builder.checkpoint();
         self.block_builder.push_record(record)?;
 
-        if self.block_builder.should_flush() {
-            self.flush_block()?;
+        if self.block_builder.should_flush()
+            && let Err(error) = self.flush_block()
+        {
+            self.block_builder.rollback(checkpoint);
+            return Err(error);
         }
 
         Ok(())
@@ -541,10 +565,14 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
         key: &K,
     ) -> Result<(), DryIceError> {
         self.ensure_header_written()?;
+        let checkpoint = self.block_builder.checkpoint();
         self.block_builder.push_record_with_key(record, key)?;
 
-        if self.block_builder.should_flush() {
-            self.flush_block()?;
+        if self.block_builder.should_flush()
+            && let Err(error) = self.flush_block()
+        {
+            self.block_builder.rollback(checkpoint);
+            return Err(error);
         }
 
         Ok(())
@@ -579,7 +607,26 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> DryIceWriter<
     }
 
     fn flush_block(&mut self) -> Result<(), DryIceError> {
-        self.block_builder.write_block(&mut self.inner)?;
+        let header = match self.block_builder.prepare() {
+            Ok(header) => header,
+            Err(e) => {
+                if matches!(
+                    e,
+                    DryIceError::CompressionFailure | DryIceError::OperationFailed
+                ) {
+                    self.poisoned = true;
+                }
+                return Err(e);
+            },
+        };
+        let version = self.version();
+        self.poisoned = true;
+        format::write_block_header(&mut self.inner, &header, version)?;
+        for bytes in self.block_builder.slices(&header) {
+            self.inner.write_all(bytes)?;
+        }
+        self.block_builder.clear();
+        self.poisoned = false;
         Ok(())
     }
 }

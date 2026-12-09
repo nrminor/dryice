@@ -512,14 +512,16 @@ fn build_writer_inner<W: Write>(
             RustWriter::builder()
                 .inner(inner)
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_exact", "raw", "raw", "none") => WriterInner::TwoBitRawRaw(
             RustWriter::builder()
                 .inner(inner)
                 .two_bit_exact()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_exact", "binned", "split", "none") => WriterInner::TwoBitBinnedSplit(
             RustWriter::builder()
@@ -528,7 +530,8 @@ fn build_writer_inner<W: Write>(
                 .binned_quality()
                 .split_names()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_lossy_n", "binned", "split", "none") => WriterInner::LossyBinnedSplit(
             RustWriter::builder()
@@ -537,14 +540,16 @@ fn build_writer_inner<W: Write>(
                 .binned_quality()
                 .split_names()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("raw", "raw", "raw", "bytes8") => WriterInner::RawRawRawB8(
             RustWriter::builder()
                 .inner(inner)
                 .bytes8_key()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("omitted", "omitted", "omitted", "bytes8") => WriterInner::RawOmitOmitB8(
             RustWriter::builder()
@@ -554,7 +559,8 @@ fn build_writer_inner<W: Write>(
                 .omit_names()
                 .bytes8_key()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("raw", "omitted", "omitted", "bytes8") => WriterInner::RawSeqOnlyB8(
             RustWriter::builder()
@@ -563,7 +569,8 @@ fn build_writer_inner<W: Write>(
                 .omit_names()
                 .bytes8_key()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("omitted", "omitted", "raw", "bytes8") => WriterInner::RawNameOnlyB8(
             RustWriter::builder()
@@ -572,7 +579,8 @@ fn build_writer_inner<W: Write>(
                 .omit_quality()
                 .bytes8_key()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_exact", "binned", "split", "bytes8") => WriterInner::TwoBitBinnedSplitB8(
             RustWriter::builder()
@@ -582,7 +590,8 @@ fn build_writer_inner<W: Write>(
                 .split_names()
                 .bytes8_key()
                 .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         _ => {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
@@ -994,11 +1003,10 @@ impl TempFile {
 #[pymethods]
 impl Record {
     fn __repr__(&self) -> String {
-        let name = self
-            .name
-            .as_deref()
-            .map(String::from_utf8_lossy)
-            .unwrap_or_else(|| std::borrow::Cow::Borrowed("<unselected>"));
+        let name = self.name.as_deref().map_or_else(
+            || std::borrow::Cow::Borrowed("<unselected>"),
+            String::from_utf8_lossy,
+        );
         let sequence_len = self.sequence.as_ref().map_or(0, Vec::len);
         format!("Record(name={name}, len={sequence_len})")
     }

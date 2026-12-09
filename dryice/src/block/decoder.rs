@@ -3,11 +3,15 @@
 use crate::{
     NameCodec, QualityCodec, SequenceCodec,
     block::header::{BlockHeader, ByteRange},
+    compression::{BlockDecompression, ReadSection},
     error::DryIceError,
     fields::SelectionPlan,
 };
 
 use super::index::RecordIndexEntry;
+
+#[cfg(feature = "async")]
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Size of a serialized [`RecordIndexEntry`] in bytes (6 × u32).
 const INDEX_ENTRY_SIZE: usize = 24;
@@ -29,9 +33,13 @@ enum PreparedFieldState {
 pub(crate) struct BlockDecoder {
     header: BlockHeader,
     index: Vec<RecordIndexEntry>,
-    name_bytes: Option<Vec<u8>>,
-    sequence_bytes: Vec<u8>,
-    quality_bytes: Option<Vec<u8>>,
+    name_bytes: ReadSection,
+    sequence_bytes: ReadSection,
+    quality_bytes: ReadSection,
+    index_buf: Vec<u8>,
+    decompression: BlockDecompression,
+    sections_ready: [bool; 3],
+    max_block_bytes: usize,
     record_key_bytes: Option<Vec<u8>>,
     cursor: usize,
     started: bool,
@@ -57,72 +65,19 @@ fn range_len(range: ByteRange) -> Result<usize, DryIceError> {
 }
 
 impl BlockDecoder {
-    /// Parse a block's payload from the reader, given an already-parsed block header.
-    pub fn from_header_and_reader<R: std::io::Read>(
-        header: BlockHeader,
-        reader: &mut R,
-    ) -> Result<Self, DryIceError> {
-        let record_count = header.record_count as usize;
-
-        let index_byte_len = record_count * INDEX_ENTRY_SIZE;
-        let mut index_buf = vec![0u8; index_byte_len];
-        reader.read_exact(&mut index_buf)?;
-
-        let mut index = Vec::with_capacity(record_count);
-        for i in 0..record_count {
-            let base = i * INDEX_ENTRY_SIZE;
-            let b = &index_buf[base..base + INDEX_ENTRY_SIZE];
-            index.push(RecordIndexEntry {
-                name_offset: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                name_len: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-                sequence_offset: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
-                sequence_len: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
-                quality_offset: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
-                quality_len: u32::from_le_bytes([b[20], b[21], b[22], b[23]]),
-            });
-        }
-
-        let name_bytes = if header.names.is_some() {
-            let len = section_len(header.names)?;
-            let mut buf = vec![0u8; len];
-            reader.read_exact(&mut buf)?;
-            Some(buf)
-        } else {
-            None
-        };
-
-        let seq_len =
-            usize::try_from(header.sequences.len).map_err(|_| DryIceError::CorruptBlockLayout {
-                message: "sequence section length exceeds usize range",
-            })?;
-        let mut sequence_bytes = vec![0u8; seq_len];
-        reader.read_exact(&mut sequence_bytes)?;
-
-        let quality_bytes = if header.qualities.is_some() {
-            let len = section_len(header.qualities)?;
-            let mut buf = vec![0u8; len];
-            reader.read_exact(&mut buf)?;
-            Some(buf)
-        } else {
-            None
-        };
-
-        let record_key_bytes = if header.record_keys.is_some() {
-            let len = section_len(header.record_keys)?;
-            let mut buf = vec![0u8; len];
-            reader.read_exact(&mut buf)?;
-            Some(buf)
-        } else {
-            None
-        };
-
-        Ok(Self {
+    /// Own reusable section buffers and one decoder context across blocks.
+    pub(crate) fn new(header: BlockHeader, max_block_bytes: usize) -> Self {
+        Self {
             header,
-            index,
-            name_bytes,
-            sequence_bytes,
-            quality_bytes,
-            record_key_bytes,
+            index: Vec::new(),
+            name_bytes: ReadSection::default(),
+            sequence_bytes: ReadSection::default(),
+            quality_bytes: ReadSection::default(),
+            record_key_bytes: None,
+            index_buf: Vec::new(),
+            decompression: BlockDecompression::new(max_block_bytes),
+            sections_ready: [false; 3],
+            max_block_bytes,
             cursor: 0,
             started: false,
             decoded_name_buf: Vec::new(),
@@ -131,7 +86,150 @@ impl BlockDecoder {
             name_state: PreparedFieldState::Missing,
             sequence_state: PreparedFieldState::Missing,
             quality_state: PreparedFieldState::Missing,
-        })
+        }
+    }
+
+    fn prepare_load(&mut self, header: BlockHeader) -> Result<(), DryIceError> {
+        header.validate_layout(self.max_block_bytes)?;
+        self.clear_prepared_state();
+        self.header = header;
+        self.cursor = 0;
+        self.started = false;
+        self.sections_ready = [false; 3];
+        self.index.clear();
+        self.index_buf.resize(range_len(self.header.index)?, 0);
+        let ranges = [
+            self.header.names,
+            Some(self.header.sequences),
+            self.header.qualities,
+        ];
+        for (i, section) in [
+            &mut self.name_bytes,
+            &mut self.sequence_bytes,
+            &mut self.quality_bytes,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            section.clear();
+            section.logical_len =
+                usize::try_from(self.header.encodings[i].logical_len).map_err(|_| {
+                    DryIceError::CorruptBlockLayout {
+                        message: "logical section length exceeds addressable memory",
+                    }
+                })?;
+            section.stored.resize(section_len(ranges[i])?, 0);
+        }
+        if let Some(range) = self.header.record_keys {
+            self.record_key_bytes
+                .get_or_insert_with(Vec::new)
+                .resize(range_len(range)?, 0);
+        } else if let Some(keys) = &mut self.record_key_bytes {
+            keys.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load<R: std::io::Read>(
+        &mut self,
+        header: BlockHeader,
+        reader: &mut R,
+    ) -> Result<(), DryIceError> {
+        self.prepare_load(header)?;
+        reader.read_exact(&mut self.index_buf)?;
+        self.parse_index()?;
+        reader.read_exact(&mut self.name_bytes.stored)?;
+        reader.read_exact(&mut self.sequence_bytes.stored)?;
+        reader.read_exact(&mut self.quality_bytes.stored)?;
+        if let Some(keys) = &mut self.record_key_bytes {
+            reader.read_exact(keys)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) async fn load_async<R: AsyncRead + Unpin>(
+        &mut self,
+        header: BlockHeader,
+        reader: &mut R,
+    ) -> Result<(), DryIceError> {
+        self.prepare_load(header)?;
+        reader.read_exact(&mut self.index_buf).await?;
+        self.parse_index()?;
+        reader.read_exact(&mut self.name_bytes.stored).await?;
+        reader.read_exact(&mut self.sequence_bytes.stored).await?;
+        reader.read_exact(&mut self.quality_bytes.stored).await?;
+        if let Some(keys) = &mut self.record_key_bytes {
+            reader.read_exact(keys).await?;
+        }
+        Ok(())
+    }
+
+    fn parse_index(&mut self) -> Result<(), DryIceError> {
+        self.index.reserve(self.header.record_count as usize);
+        for b in self.index_buf.as_chunks::<INDEX_ENTRY_SIZE>().0 {
+            self.index.push(RecordIndexEntry {
+                name_offset: u32::from_le_bytes(b[0..4].try_into().expect("fixed index width")),
+                name_len: u32::from_le_bytes(b[4..8].try_into().expect("fixed index width")),
+                sequence_offset: u32::from_le_bytes(
+                    b[8..12].try_into().expect("fixed index width"),
+                ),
+                sequence_len: u32::from_le_bytes(b[12..16].try_into().expect("fixed index width")),
+                quality_offset: u32::from_le_bytes(
+                    b[16..20].try_into().expect("fixed index width"),
+                ),
+                quality_len: u32::from_le_bytes(b[20..24].try_into().expect("fixed index width")),
+            });
+        }
+        let mut previous = [0_u64; 3];
+        for (i, entry) in self.index.iter().enumerate() {
+            let offsets = [
+                entry.name_offset,
+                entry.sequence_offset,
+                entry.quality_offset,
+            ];
+            let present = [
+                self.header.names.is_some(),
+                true,
+                self.header.qualities.is_some(),
+            ];
+            for field in 0..3 {
+                if !present[field] {
+                    continue;
+                }
+                let offset = u64::from(offsets[field]);
+                if offset < previous[field]
+                    || offset > self.header.encodings[field].logical_len
+                    || (i == 0 && offset != 0)
+                {
+                    return Err(DryIceError::CorruptRecordIndex {
+                        entry: i,
+                        message: "field offsets are not contiguous, monotonic, and in bounds",
+                    });
+                }
+                previous[field] = offset;
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_sections<P: SelectionPlan>(&mut self) -> Result<(), DryIceError> {
+        let needed = [P::NEEDS_NAME, P::NEEDS_SEQUENCE, P::NEEDS_QUALITY];
+        for (i, section) in [
+            &mut self.name_bytes,
+            &mut self.sequence_bytes,
+            &mut self.quality_bytes,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if needed[i] && !self.sections_ready[i] {
+                self.decompression
+                    .decode(self.header.encodings[i].format, section)?;
+                self.sections_ready[i] = true;
+            }
+        }
+        Ok(())
     }
 
     /// Advance to the next record in this block and prepare the fields needed by `P`.
@@ -165,6 +263,7 @@ impl BlockDecoder {
         P: SelectionPlan,
     {
         self.clear_prepared_state();
+        self.prepare_sections::<P>()?;
 
         if P::NEEDS_NAME {
             self.prepare_name::<N>()?;
@@ -202,8 +301,8 @@ impl BlockDecoder {
         let start = usize::try_from(entry.name_offset).expect("u32 fits in usize");
         let end = if let Some(next) = self.next_entry() {
             usize::try_from(next.name_offset).expect("u32 fits in usize")
-        } else if let Some(range) = self.header.names {
-            range_len(range)?
+        } else if self.header.names.is_some() {
+            self.name_bytes.logical_len
         } else {
             start
         };
@@ -220,7 +319,7 @@ impl BlockDecoder {
         let end = if let Some(next) = self.next_entry() {
             usize::try_from(next.sequence_offset).expect("u32 fits in usize")
         } else {
-            range_len(self.header.sequences)?
+            self.sequence_bytes.logical_len
         };
 
         end.checked_sub(start)
@@ -234,8 +333,8 @@ impl BlockDecoder {
         let start = usize::try_from(entry.quality_offset).expect("u32 fits in usize");
         let end = if let Some(next) = self.next_entry() {
             usize::try_from(next.quality_offset).expect("u32 fits in usize")
-        } else if let Some(range) = self.header.qualities {
-            range_len(range)?
+        } else if self.header.qualities.is_some() {
+            self.quality_bytes.logical_len
         } else {
             start
         };
@@ -269,10 +368,7 @@ impl BlockDecoder {
     }
 
     fn encoded_name_bytes(&self, entry: &RecordIndexEntry) -> Result<&[u8], DryIceError> {
-        let names = self
-            .name_bytes
-            .as_ref()
-            .ok_or(DryIceError::MissingRequiredSection { section: "names" })?;
+        let names = self.name_bytes.bytes(self.header.encodings[0].format);
         let start = usize::try_from(entry.name_offset).expect("u32 fits in usize");
         let len = self.encoded_name_len(entry)?;
         names
@@ -287,6 +383,7 @@ impl BlockDecoder {
         let start = usize::try_from(entry.sequence_offset).expect("u32 fits in usize");
         let len = self.encoded_sequence_len(entry)?;
         self.sequence_bytes
+            .bytes(self.header.encodings[1].format)
             .get(start..start + len)
             .ok_or(DryIceError::CorruptRecordIndex {
                 entry: self.cursor,
@@ -295,12 +392,7 @@ impl BlockDecoder {
     }
 
     fn encoded_quality_bytes(&self, entry: &RecordIndexEntry) -> Result<&[u8], DryIceError> {
-        let qualities = self
-            .quality_bytes
-            .as_ref()
-            .ok_or(DryIceError::MissingRequiredSection {
-                section: "qualities",
-            })?;
+        let qualities = self.quality_bytes.bytes(self.header.encodings[2].format);
         let start = usize::try_from(entry.quality_offset).expect("u32 fits in usize");
         let len = self.encoded_quality_len(entry)?;
         qualities
@@ -315,12 +407,19 @@ impl BlockDecoder {
     where
         N: NameCodec,
     {
-        if self.name_bytes.is_none() {
+        if self.header.names.is_none() {
             self.name_state = PreparedFieldState::Decoded;
             return Ok(());
         }
 
         if N::IS_IDENTITY {
+            let entry = self.current_entry();
+            if self.encoded_name_bytes(entry)?.len() != self.original_name_len(entry)? {
+                return Err(DryIceError::CorruptRecordIndex {
+                    entry: self.cursor,
+                    message: "identity name length does not match index",
+                });
+            }
             self.name_state = PreparedFieldState::Identity;
             return Ok(());
         }
@@ -329,10 +428,7 @@ impl BlockDecoder {
         let start = usize::try_from(entry.name_offset).expect("u32 fits in usize");
         let original_len = self.original_name_len(&entry)?;
         let end = start + self.encoded_name_len(&entry)?;
-        let names = self
-            .name_bytes
-            .as_ref()
-            .ok_or(DryIceError::MissingRequiredSection { section: "names" })?;
+        let names = self.name_bytes.bytes(self.header.encodings[0].format);
         let encoded = names
             .get(start..end)
             .ok_or(DryIceError::CorruptRecordIndex {
@@ -351,6 +447,13 @@ impl BlockDecoder {
         S: SequenceCodec,
     {
         if S::IS_IDENTITY {
+            let entry = self.current_entry();
+            if self.encoded_sequence_bytes(entry)?.len() != self.original_sequence_len(entry)? {
+                return Err(DryIceError::CorruptRecordIndex {
+                    entry: self.cursor,
+                    message: "identity sequence length does not match index",
+                });
+            }
             self.sequence_state = PreparedFieldState::Identity;
             return Ok(());
         }
@@ -360,13 +463,14 @@ impl BlockDecoder {
         let encoded_len = self.encoded_sequence_len(&entry)?;
         let original_len = self.original_sequence_len(&entry)?;
         let end = start + encoded_len;
-        let encoded =
-            self.sequence_bytes
-                .get(start..end)
-                .ok_or(DryIceError::CorruptRecordIndex {
-                    entry: self.cursor,
-                    message: "sequence bytes out of range",
-                })?;
+        let encoded = self
+            .sequence_bytes
+            .bytes(self.header.encodings[1].format)
+            .get(start..end)
+            .ok_or(DryIceError::CorruptRecordIndex {
+                entry: self.cursor,
+                message: "sequence bytes out of range",
+            })?;
 
         let output = &mut self.decoded_sequence_buf;
         output.clear();
@@ -379,12 +483,19 @@ impl BlockDecoder {
     where
         Q: QualityCodec,
     {
-        if self.quality_bytes.is_none() {
+        if self.header.qualities.is_none() {
             self.quality_state = PreparedFieldState::Decoded;
             return Ok(());
         }
 
         if Q::IS_IDENTITY {
+            let entry = self.current_entry();
+            if self.encoded_quality_bytes(entry)?.len() != self.original_quality_len(entry)? {
+                return Err(DryIceError::CorruptRecordIndex {
+                    entry: self.cursor,
+                    message: "identity quality length does not match index",
+                });
+            }
             self.quality_state = PreparedFieldState::Identity;
             return Ok(());
         }
@@ -394,12 +505,7 @@ impl BlockDecoder {
         let encoded_len = self.encoded_quality_len(&entry)?;
         let original_len = self.original_quality_len(&entry)?;
         let end = start + encoded_len;
-        let qualities = self
-            .quality_bytes
-            .as_ref()
-            .ok_or(DryIceError::MissingRequiredSection {
-                section: "qualities",
-            })?;
+        let qualities = self.quality_bytes.bytes(self.header.encodings[2].format);
         let encoded = qualities
             .get(start..end)
             .ok_or(DryIceError::CorruptRecordIndex {
@@ -421,7 +527,7 @@ impl BlockDecoder {
                 panic!("name() called for a record whose name was not prepared")
             },
             PreparedFieldState::Identity => {
-                if self.name_bytes.is_some() {
+                if self.header.names.is_some() {
                     self.encoded_name_bytes(self.current_entry())
                         .expect("valid identity name slice")
                 } else {
@@ -452,7 +558,7 @@ impl BlockDecoder {
                 panic!("quality() called for a record whose quality was not prepared")
             },
             PreparedFieldState::Identity => {
-                if self.quality_bytes.is_some() {
+                if self.header.qualities.is_some() {
                     self.encoded_quality_bytes(self.current_entry())
                         .expect("valid identity quality slice")
                 } else {
