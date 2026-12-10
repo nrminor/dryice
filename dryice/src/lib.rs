@@ -11,6 +11,46 @@
 //! name encodings are selected via trait-based codec type parameters,
 //! and users can implement their own codecs.
 //!
+//! # Block layout (v2)
+//!
+//! The current compression-capable format stores field sections independently.
+//! Select compression with the writer builder's `.compression(...)` method and
+//! [`Compression`]; readers discover it from section metadata.
+//!
+//! ```text
+//! +------------------------------------------------------------------+
+//! | FILE HEADER (8 bytes)                                            |
+//! |   DRYI | major: 2 (u16 LE) | minor: 0 (u16 LE)                   |
+//! |                                                                  |
+//! | BLOCK 0                                                          |
+//! |   HEADER (200 bytes)                                             |
+//! |     Record count, field codec tags, key metadata  72 bytes       |
+//! |     Five stored-byte section ranges              80 bytes        |
+//! |     Names / sequences / qualities descriptors     48 bytes       |
+//! |       Each: representation u8 | reserved [u8; 7]                 |
+//! |             logical field-encoded length u64 LE                  |
+//! |   PAYLOAD (in this order)                                        |
+//! |     Record index          uncompressed; 24 bytes/record          |
+//! |     Names                 raw or independently compressed        |
+//! |     Sequences             raw or independently compressed        |
+//! |     Qualities             raw or independently compressed        |
+//! |     Record keys           uncompressed; optional                 |
+//! |                                                                  |
+//! | BLOCK 1 ... BLOCK N                                              |
+//! +------------------------------------------------------------------+
+//! ```
+//!
+//! Field representations: raw `0`, Zstd frame `1`, LZ4 frame `2`, or Snappy
+//! framed stream `3`. Empty/omitted fields use raw zero-length descriptors;
+//! omitted fields have no payload. Field codecs run before compression.
+//!
+//! Header ranges address stored payload bytes. Record-index offsets address
+//! decompressed, still-field-encoded sections; index lengths describe original
+//! field bytes. Keys and the index remain uncompressed. Selected reads avoid
+//! unselected decompression, but do not promise skipped disk I/O.
+//!
+//! Uncompressed writers preserve v1 output; readers support both versions.
+//!
 //! # Writing records (default codecs)
 //!
 //! ```

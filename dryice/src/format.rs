@@ -15,18 +15,21 @@ use crate::{
 /// Magic bytes at the start of every `dryice` file.
 pub(crate) const MAGIC: [u8; 4] = *b"DRYI";
 
-/// Current major version of the format.
+/// Legacy major version retained for uncompressed writer output.
 pub(crate) const VERSION_MAJOR: u16 = 1;
 
-/// Current minor version of the format.
+/// Minor version emitted by writers for either supported major version.
 pub(crate) const VERSION_MINOR: u16 = 0;
 
 /// Total size of the file header in bytes.
 pub(crate) const FILE_HEADER_SIZE: usize = 8;
 
-/// Total size of a block header in bytes.
+/// Size of the legacy block header, also the shared prefix of a v2 header.
+pub(crate) const BLOCK_HEADER_SIZE: usize = 152;
+
+/// Total size of a v2 block header, including field representation descriptors.
 ///
-/// Layout:
+/// All ranges address stored payload bytes. Layout:
 /// ```text
 /// [4 bytes]  record_count          u32 le
 /// [16 bytes] sequence_codec_tag    [u8; 16]
@@ -41,8 +44,10 @@ pub(crate) const FILE_HEADER_SIZE: usize = 8;
 /// [16 bytes] sequences range       offset u64 le + len u64 le
 /// [16 bytes] qualities range       offset u64 le + len u64 le
 /// [16 bytes] record_keys range     offset u64 le + len u64 le
+/// [16 bytes] names descriptor      representation u8 + reserved [u8; 7] + logical_len u64 le
+/// [16 bytes] sequences descriptor  representation u8 + reserved [u8; 7] + logical_len u64 le
+/// [16 bytes] qualities descriptor  representation u8 + reserved [u8; 7] + logical_len u64 le
 /// ```
-pub(crate) const BLOCK_HEADER_SIZE: usize = 152;
 pub(crate) const V2_BLOCK_HEADER_SIZE: usize = 200;
 
 pub(crate) fn block_header_size(version: u16) -> usize {

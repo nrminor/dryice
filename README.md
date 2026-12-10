@@ -34,67 +34,36 @@ just check  # runs fmt, clippy, tests, and doc checks
 DryIce organizes data onto disk with two priorities: 1) make I/O fast, and 2) use a batched, data-oriented design to get out of the CPU's way once data is in-memory. In line with these priorities, `.dryice` files feature a rich header followed by data blocks, each of which carry their own metadata, including offsets for accessing each sequence "record", as well as payloads of contiguous bytes. As mentioned, these bytes can be encoded/decoded with a variety of out-of-the-box codecs as well as user-defined codecs--DryIce is your oyster!
 
 One unique feature of `.dryice` data is that it can store arrays of keys associated with each record in the payload. These keys can be used for sorting, filtering, searching, etc. without needing each record's sequence or quality score data itself. For an application like global FASTQ sorting, this means records can be sorted purely with their record keys rather than comparing whole sequences or generating kmers on the fly.
-Below is an ASCII diagram of the file format followed by descriptions of each section.
+The diagram shows the current compression-capable format, v2. Uncompressed writers preserve v1 output; readers support both versions.
 
 ```text
-+==============================================================+
-| FILE HEADER (8 bytes)                                        |
-|--------------------------------------------------------------|
-| magic: DRYI (4 bytes)                                        |
-| version_major: u16 le                                        |
-| version_minor: u16 le                                        |
-+==============================================================+
-
-+==============================================================+
-| BLOCK 0                                                      |
-|--------------------------------------------------------------|
-| BLOCK HEADER (152 bytes)                                     |
-|   record_count: u32 le                                       |
-|   sequence_codec_tag: [u8; 16]                               |
-|   quality_codec_tag:  [u8; 16]                               |
-|   name_codec_tag:     [u8; 16]                               |
-|   has_record_key:     u8                                     |
-|   reserved:           u8                                     |
-|   record_key_width:   u16 le                                 |
-|   record_key_tag:     [u8; 16]                               |
-|   index_range:        { offset: u64 le, len: u64 le }        |
-|   names_range:        { offset: u64 le, len: u64 le }        |
-|   sequences_range:    { offset: u64 le, len: u64 le }        |
-|   qualities_range:    { offset: u64 le, len: u64 le }        |
-|   record_keys_range:  { offset: u64 le, len: u64 le }        |
-|--------------------------------------------------------------|
-| RECORD INDEX                                                 |
-|   entry 0: name_off name_len seq_off seq_len qual_off qual_l |
-|   entry 1: ...                                               |
-|   entry N: ...                                               |
-|--------------------------------------------------------------|
-| NAMES PAYLOAD (optional)                                     |
-|   [encoded name bytes for all records in this block]         |
-|--------------------------------------------------------------|
-| SEQUENCES PAYLOAD                                            |
-|   [encoded sequence bytes for all records in this block]     |
-|--------------------------------------------------------------|
-| QUALITIES PAYLOAD (optional)                                 |
-|   [encoded quality bytes for all records in this block]      |
-|--------------------------------------------------------------|
-| RECORD KEYS PAYLOAD (optional)                               |
-|   [fixed-width key bytes for all records in this block]      |
-+==============================================================+
-
-+==============================================================+
-| BLOCK 1                                                      |
-|   ...                                                        |
-+==============================================================+
-
-+==============================================================+
-| BLOCK K                                                      |
-|   ...                                                        |
-+==============================================================+
++------------------------------------------------------------------+
+| FILE HEADER (8 bytes)                                            |
+|   DRYI | major: 2 (u16 LE) | minor: 0 (u16 LE)                   |
+|                                                                  |
+| BLOCK 0                                                          |
+|   HEADER (200 bytes)                                             |
+|     Record count, field codec tags, key metadata  72 bytes       |
+|     Five stored-byte section ranges              80 bytes        |
+|     Names / sequences / qualities descriptors     48 bytes       |
+|       Each: representation u8 | reserved [u8; 7]                 |
+|             logical field-encoded length u64 LE                  |
+|   PAYLOAD (in this order)                                        |
+|     Record index          uncompressed; 24 bytes/record          |
+|     Names                 raw or independently compressed        |
+|     Sequences             raw or independently compressed        |
+|     Qualities             raw or independently compressed        |
+|     Record keys           uncompressed; optional                 |
+|                                                                  |
+| BLOCK 1 ... BLOCK N                                              |
++------------------------------------------------------------------+
 ```
+
+Field representations: raw `0`, Zstd frame `1`, LZ4 frame `2`, or Snappy framed stream `3`. Empty/omitted fields use raw zero-length descriptors; omitted fields have no payload. Field codecs run before compression.
 
 ### The File Header
 
-Every `.dryice` file begins with an 8-byte header: a 4-byte magic number (`DRYI`) followed by major and minor version numbers as little-endian `u16` values. The reader validates the magic bytes and rejects files with an unsupported major version, providing a clean upgrade path for future format evolution without breaking older readers on compatible changes.
+Every `.dryice` file begins with an 8-byte header: a 4-byte magic number (`DRYI`) followed by major and minor version numbers as little-endian `u16` values. The diagram shows version 2.0; readers validate the magic and supported version.
 
 ### Data Blocks
 
@@ -104,11 +73,11 @@ Each block is self-describing. Its header carries the codec type tags for sequen
 
 #### Block Header
 
-The v1 block header is 152 bytes and contains two kinds of information: semantic metadata (what codecs were used, how many records, whether record keys are present) and layout metadata (byte ranges for each section within the block). The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
+The v2 block header is 200 bytes: 72 bytes of semantic metadata (field codecs, record count, and record-key metadata), 80 bytes of stored section ranges, and 48 bytes of field representation descriptors. The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
 
-Compressed files use v2 with a 200-byte block header describing independent field sections. Readers support both versions; uncompressed writers preserve v1 output.
+Each 16-byte descriptor identifies the field section's representation and logical size after decompression but before field decoding. Compression selection is independent of field codec identity.
 
-The five section ranges (index, names, sequences, qualities, record keys) use `{ offset, len }` pairs relative to the start of the block's payload area. Optional sections like names, qualities, and record keys use zero-length ranges when absent, and the reader determines presence from the codec tags and key metadata.
+The five section ranges (index, names, sequences, qualities, record keys) use `{ offset, len }` pairs addressing stored bytes relative to the start of the block's payload area. Optional sections like names, qualities, and record keys use zero-length ranges when absent, and the reader determines presence from the codec tags and key metadata.
 
 #### Record Index
 
