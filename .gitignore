@@ -119,6 +119,7 @@
 !/dryice-node/api.js
 !/dryice-node/api.d.ts
 !/dryice-node/package.json
+!/dryice-node/bun.lock
 !/dryice-node/tsconfig.json
 !/dryice-node/src
 !/dryice-node/src/lib.rs

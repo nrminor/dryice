@@ -115,12 +115,19 @@ check-python: check python-test
 
 # === Node Wrapper ===
 
+_node-env:
+    cd dryice-node && bun install --frozen-lockfile --ignore-scripts
+
 # Build the Node wrapper native module
-node-build:
+node-build: _node-env
     cd dryice-node && bun run build:debug
 
+# Check the Node wrapper declarations and tests
+node-typecheck: _node-env
+    cd dryice-node && bun run typecheck
+
 # Run Node wrapper tests
-node-test: node-build
+node-test: node-build node-typecheck
     cd dryice-node && bun test
 
 # Run all checks including Node

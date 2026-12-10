@@ -151,3 +151,11 @@ The package uses a handwritten public TypeScript facade layered on top of the ge
 dryice is a block-oriented temporary storage format optimized for workflows where sequencing records need to move to disk and back quickly. It supports multiple sequence, quality, and name encodings, optional record keys for accelerated sorting, and zero-copy reads in the core Rust library.
 
 For the full project documentation, see the [main repository](https://github.com/nrminor/dryice).
+
+Block compression is optional (default: `none`). Readers detect it automatically:
+
+```js
+const writer = new WriterBuilder().compression("zstd").build();
+```
+
+Other choices are `lz4` and `snappy`.

@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-dryice = { path = "../dryice", package = "dryice-bio" }
+dryice = { path = "../dryice", package = "dryice-bio", features = ["zstd", "lz4", "snappy"] }
 napi = "3.0.0"
 napi-derive = "3.0.0"
 

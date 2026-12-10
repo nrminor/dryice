@@ -9,7 +9,7 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use dryice::{
-    BinnedQualityCodec, DefaultMinimizer64, DefaultPrefixKmer64, OmittedNameCodec,
+    BinnedQualityCodec, Compression, DefaultMinimizer64, DefaultPrefixKmer64, OmittedNameCodec,
     OmittedQualityCodec, OmittedSequenceCodec, RawAsciiCodec, RawNameCodec, RawQualityCodec,
     SelectedDryIceReader as RustSelectedReader, SplitNameCodec, TwoBitExactCodec,
     TwoBitLossyNCodec,
@@ -763,18 +763,20 @@ fn build_writer_inner<W: Write>(
     name: &str,
     key: &str,
     block_records: u32,
+    compression: Compression,
 ) -> Result<WriterInner<W>> {
     let n = block_records as usize;
+    let builder = RustWriter::builder().compression(compression);
     match (seq, qual, name, key) {
         ("raw", "raw", "raw", "none") => Ok(WriterInner::RawRawRaw(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .target_block_records(n)
                 .build()
                 .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "raw", "raw", "none") => Ok(WriterInner::TwoBitRawRaw(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .two_bit_exact()
                 .target_block_records(n)
@@ -782,7 +784,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "binned", "split", "none") => Ok(WriterInner::TwoBitBinnedSplit(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .two_bit_exact()
                 .binned_quality()
@@ -792,7 +794,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("two_bit_lossy_n", "binned", "split", "none") => Ok(WriterInner::LossyBinnedSplit(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .two_bit_lossy_n()
                 .binned_quality()
@@ -802,7 +804,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("raw", "raw", "raw", "bytes8") => Ok(WriterInner::RawRawRawB8(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .bytes8_key()
                 .target_block_records(n)
@@ -810,7 +812,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("omitted", "omitted", "omitted", "bytes8") => Ok(WriterInner::RawOmitOmitB8(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .omit_sequence()
                 .omit_quality()
@@ -821,7 +823,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("raw", "omitted", "omitted", "bytes8") => Ok(WriterInner::RawSeqOnlyB8(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .omit_quality()
                 .omit_names()
@@ -831,7 +833,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("omitted", "omitted", "raw", "bytes8") => Ok(WriterInner::RawNameOnlyB8(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .omit_sequence()
                 .omit_quality()
@@ -841,7 +843,7 @@ fn build_writer_inner<W: Write>(
                 .map_err(to_napi_err)?,
         )),
         ("two_bit_exact", "binned", "split", "bytes8") => Ok(WriterInner::TwoBitBinnedSplitB8(
-            RustWriter::builder()
+            builder
                 .inner(inner)
                 .two_bit_exact()
                 .binned_quality()
@@ -1211,6 +1213,7 @@ pub struct WriterBuilder {
     name_codec: String,
     record_key: String,
     target_block_records: u32,
+    compression: Compression,
 }
 
 impl Default for WriterBuilder {
@@ -1229,6 +1232,7 @@ impl WriterBuilder {
             name_codec: "raw".to_string(),
             record_key: "none".to_string(),
             target_block_records: 8192,
+            compression: Compression::None,
         }
     }
 
@@ -1317,6 +1321,26 @@ impl WriterBuilder {
     }
 
     #[napi]
+    pub fn compression(
+        &mut self,
+        #[napi(ts_arg_type = "'none' | 'zstd' | 'lz4' | 'snappy'")] algorithm: String,
+    ) -> Result<&Self> {
+        self.compression = match algorithm.as_str() {
+            "none" => Compression::None,
+            "zstd" => Compression::Zstd,
+            "lz4" => Compression::Lz4,
+            "snappy" => Compression::Snappy,
+            _ => {
+                return Err(napi::Error::new(
+                    Status::InvalidArg,
+                    format!("unknown compression: {algorithm}"),
+                ));
+            },
+        };
+        Ok(self)
+    }
+
+    #[napi]
     pub fn target_block_records(&mut self, n: u32) -> &Self {
         self.target_block_records = n;
         self
@@ -1331,6 +1355,7 @@ impl WriterBuilder {
             &self.name_codec,
             &self.record_key,
             self.target_block_records,
+            self.compression,
         )?;
         Ok(Writer { inner: Some(inner) })
     }
@@ -1351,6 +1376,7 @@ impl WriterBuilder {
             &self.name_codec,
             &self.record_key,
             self.target_block_records,
+            self.compression,
         )?;
         Ok(TempWriter { inner: Some(inner) })
     }

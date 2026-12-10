@@ -27,10 +27,12 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test": "bun test"
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.2.0",
-    "@types/bun": "latest"
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
   }
 }
