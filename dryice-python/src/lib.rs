@@ -9,10 +9,11 @@ use pyo3::prelude::*;
 use pyo3::wrap_pyfunction;
 
 use dryice::{
-    BinnedQualityCodec, Bytes8Key, DefaultMinimizer64, DefaultPrefixKmer64, DryIceError,
-    DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey, OmittedNameCodec,
-    OmittedQualityCodec, OmittedSequenceCodec, SelectedDryIceReader as RustSelectedReader,
-    SeqRecordLike, SplitNameCodec, TempDryIceFile, TwoBitExactCodec, TwoBitLossyNCodec,
+    BinnedQualityCodec, Bytes8Key, Compression, DefaultMinimizer64, DefaultPrefixKmer64,
+    DryIceError, DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey,
+    OmittedNameCodec, OmittedQualityCodec, OmittedSequenceCodec,
+    SelectedDryIceReader as RustSelectedReader, SeqRecordLike, SplitNameCodec, TempDryIceFile,
+    TwoBitExactCodec, TwoBitLossyNCodec,
     fields::{Key as SelectKey, Name as SelectName, Quality as SelectQuality},
     fields::{Sequence as SelectSequence, SequenceKey as SelectSequenceKey},
 };
@@ -506,83 +507,71 @@ fn build_writer_inner<W: Write>(
     name_codec: &str,
     record_key: &str,
     target_block_records: usize,
+    compression: Compression,
 ) -> PyResult<WriterInner<W>> {
+    let builder = RustWriter::builder()
+        .inner(inner)
+        .compression(compression)
+        .target_block_records(target_block_records);
     let writer = match (sequence_codec, quality_codec, name_codec, record_key) {
-        ("raw", "raw", "raw", "none") => WriterInner::RawRawRaw(
-            RustWriter::builder()
-                .inner(inner)
-                .target_block_records(target_block_records)
-                .build(),
-        ),
-        ("two_bit_exact", "raw", "raw", "none") => WriterInner::TwoBitRawRaw(
-            RustWriter::builder()
-                .inner(inner)
-                .two_bit_exact()
-                .target_block_records(target_block_records)
-                .build(),
-        ),
+        ("raw", "raw", "raw", "none") => {
+            WriterInner::RawRawRaw(builder.build().map_err(to_py_err)?)
+        },
+        ("two_bit_exact", "raw", "raw", "none") => {
+            WriterInner::TwoBitRawRaw(builder.two_bit_exact().build().map_err(to_py_err)?)
+        },
         ("two_bit_exact", "binned", "split", "none") => WriterInner::TwoBitBinnedSplit(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .two_bit_exact()
                 .binned_quality()
                 .split_names()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_lossy_n", "binned", "split", "none") => WriterInner::LossyBinnedSplit(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .sequence_codec::<TwoBitLossyNCodec>()
                 .binned_quality()
                 .split_names()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
-        ("raw", "raw", "raw", "bytes8") => WriterInner::RawRawRawB8(
-            RustWriter::builder()
-                .inner(inner)
-                .bytes8_key()
-                .target_block_records(target_block_records)
-                .build(),
-        ),
+        ("raw", "raw", "raw", "bytes8") => {
+            WriterInner::RawRawRawB8(builder.bytes8_key().build().map_err(to_py_err)?)
+        },
         ("omitted", "omitted", "omitted", "bytes8") => WriterInner::RawOmitOmitB8(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .omit_sequence()
                 .omit_quality()
                 .omit_names()
                 .bytes8_key()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("raw", "omitted", "omitted", "bytes8") => WriterInner::RawSeqOnlyB8(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .omit_quality()
                 .omit_names()
                 .bytes8_key()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("omitted", "omitted", "raw", "bytes8") => WriterInner::RawNameOnlyB8(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .omit_sequence()
                 .omit_quality()
                 .bytes8_key()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         ("two_bit_exact", "binned", "split", "bytes8") => WriterInner::TwoBitBinnedSplitB8(
-            RustWriter::builder()
-                .inner(inner)
+            builder
                 .two_bit_exact()
                 .binned_quality()
                 .split_names()
                 .bytes8_key()
-                .target_block_records(target_block_records)
-                .build(),
+                .build()
+                .map_err(to_py_err)?,
         ),
         _ => {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
@@ -601,6 +590,7 @@ struct WriterBuilder {
     name_codec: String,
     record_key: String,
     target_block_records: usize,
+    compression: Compression,
 }
 
 #[pymethods]
@@ -613,6 +603,7 @@ impl WriterBuilder {
             name_codec: "raw".to_string(),
             record_key: "none".to_string(),
             target_block_records: 8192,
+            compression: Compression::None,
         }
     }
 
@@ -689,6 +680,24 @@ impl WriterBuilder {
         slf
     }
 
+    fn compression<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        algorithm: &str,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        slf.compression = match algorithm {
+            "none" => Compression::None,
+            "zstd" => Compression::Zstd,
+            "lz4" => Compression::Lz4,
+            "snappy" => Compression::Snappy,
+            _ => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "unknown compression algorithm: {algorithm}"
+                )));
+            },
+        };
+        Ok(slf)
+    }
+
     fn target_block_records(mut slf: PyRefMut<'_, Self>, n: usize) -> PyRefMut<'_, Self> {
         slf.target_block_records = n;
         slf
@@ -702,6 +711,7 @@ impl WriterBuilder {
             self.name_codec.as_str(),
             self.record_key.as_str(),
             self.target_block_records,
+            self.compression,
         )?;
 
         Ok(Writer { inner: Some(inner) })
@@ -722,6 +732,7 @@ impl WriterBuilder {
             self.name_codec.as_str(),
             self.record_key.as_str(),
             self.target_block_records,
+            self.compression,
         )?;
 
         Ok(TempWriter { inner: Some(inner) })
@@ -994,11 +1005,10 @@ impl TempFile {
 #[pymethods]
 impl Record {
     fn __repr__(&self) -> String {
-        let name = self
-            .name
-            .as_deref()
-            .map(String::from_utf8_lossy)
-            .unwrap_or_else(|| std::borrow::Cow::Borrowed("<unselected>"));
+        let name = self.name.as_deref().map_or_else(
+            || std::borrow::Cow::Borrowed("<unselected>"),
+            String::from_utf8_lossy,
+        );
         let sequence_len = self.sequence.as_ref().map_or(0, Vec::len);
         format!("Record(name={name}, len={sequence_len})")
     }

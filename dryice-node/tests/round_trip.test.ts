@@ -133,9 +133,9 @@ describe("Writer and Reader with compact codecs", () => {
 
     expect(record).not.toBeNull();
     expect(Buffer.from(record!.sequence!).toString()).toBe("ACGTACGT");
-    expect(record!.name).toBeUndefined();
-    expect(record!.quality).toBeUndefined();
-    expect(record!.key).toBeUndefined();
+    expect(record).not.toHaveProperty("name");
+    expect(record).not.toHaveProperty("quality");
+    expect(record).not.toHaveProperty("key");
   });
 
   test("selective decoding quality only", () => {
@@ -162,9 +162,9 @@ describe("Writer and Reader with compact codecs", () => {
     expect(record).not.toBeNull();
     expect(record!.quality).not.toBeNull();
     expect(record!.quality!.length).toBe(8);
-    expect(record!.name).toBeUndefined();
-    expect(record!.sequence).toBeUndefined();
-    expect(record!.key).toBeUndefined();
+    expect(record).not.toHaveProperty("name");
+    expect(record).not.toHaveProperty("sequence");
+    expect(record).not.toHaveProperty("key");
   });
 
   test("selective decoding name only", () => {
@@ -190,9 +190,9 @@ describe("Writer and Reader with compact codecs", () => {
 
     expect(record).not.toBeNull();
     expect(Buffer.from(record!.name!).toString()).toBe("read1 desc");
-    expect(record!.sequence).toBeUndefined();
-    expect(record!.quality).toBeUndefined();
-    expect(record!.key).toBeUndefined();
+    expect(record).not.toHaveProperty("sequence");
+    expect(record).not.toHaveProperty("quality");
+    expect(record).not.toHaveProperty("key");
   });
 
   test("selective decoding sequence and key", () => {
@@ -222,12 +222,13 @@ describe("Writer and Reader with compact codecs", () => {
     expect(record).not.toBeNull();
     expect(Buffer.from(record!.sequence!).toString()).toBe("ACGTACGT");
     expect(Buffer.from(record!.key!).toString()).toBe("sortkey!");
-    expect(record!.name).toBeUndefined();
-    expect(record!.quality).toBeUndefined();
+    expect(record).not.toHaveProperty("name");
+    expect(record).not.toHaveProperty("quality");
   });
 
   test("selective decoding rejects unknown field", () => {
     expect(() => {
+      // @ts-expect-error Exercise runtime validation for untyped callers.
       new ReaderBuilder().select("banana");
     }).toThrow();
   });
@@ -335,7 +336,7 @@ describe("Temporary files", () => {
       const record = new ReaderBuilder().minimizersWithNames().buildTemp(tmp).nextRecord();
       expect(record).not.toBeNull();
       expect(Buffer.from(record!.name!).toString()).toBe("read1");
-      expect(record!.key).toEqual(key);
+      expect(record!.key).toEqual(key!);
     });
   });
 
@@ -414,7 +415,7 @@ describe("Writer and Reader with record keys", () => {
     const record = reader.nextRecord();
 
     expect(record).not.toBeNull();
-    expect(record!.key).toEqual(key);
+    expect(record!.key).toEqual(key!);
     expect(Buffer.from(record!.name!).length).toBe(0);
     expect(Buffer.from(record!.sequence!).length).toBe(0);
     expect(Buffer.from(record!.quality!).length).toBe(0);
@@ -433,7 +434,7 @@ describe("Writer and Reader with record keys", () => {
     const record = reader.nextRecord();
 
     expect(record).not.toBeNull();
-    expect(record!.key).toEqual(key);
+    expect(record!.key).toEqual(key!);
     expect(Buffer.from(record!.sequence!).toString()).toBe(sequence.toString());
     expect(Buffer.from(record!.name!).length).toBe(0);
     expect(Buffer.from(record!.quality!).length).toBe(0);
@@ -481,5 +482,91 @@ describe("Reader iteration", () => {
 
     const second = reader.nextRecord();
     expect(second).toBeNull();
+  });
+});
+
+describe("Block compression", () => {
+  const algorithms = [["none", 0], ["zstd", 1], ["lz4", 2], ["snappy", 3]] as const;
+  const sequence = Buffer.from("ACGT".repeat(20000));
+  const quality = Buffer.from("!".repeat(sequence.length));
+  const key = Buffer.from("sortkey!");
+
+  for (const [algorithm, representation] of algorithms) {
+    test(`${algorithm} encodes multiple blocks and a large field`, () => {
+      const builder = new WriterBuilder();
+      expect(builder.compression(algorithm)).toBe(builder);
+      const writer = builder.targetBlockRecords(1).build();
+      for (let i = 0; i < 2; i++) {
+        writer.writeRecord(Buffer.from(`read${i}`), sequence, quality);
+      }
+      const data = writer.finish();
+      expect(data.subarray(0, 4).toString()).toBe("DRYI");
+      expect(data.readUInt16LE(4)).toBe(representation === 0 ? 1 : 2);
+      if (representation !== 0) {
+        expect(data[160 + 16]).toBe(representation); // first block's sequence section
+      }
+      const headerSize = representation === 0 ? 152 : 200;
+      const payloadSize = Number(data.readBigUInt64LE(8 + 120) + data.readBigUInt64LE(8 + 128));
+      expect(data.readUInt32LE(8 + headerSize + payloadSize)).toBe(1);
+      const records = Reader.open(data).records();
+      expect(records).toHaveLength(2);
+      expect(records[1].name.toString()).toBe("read1");
+      expect(records[0].sequence).toEqual(sequence);
+      expect(records[1].quality).toEqual(quality);
+    });
+
+    test(`${algorithm} supports compact keyed projections and key-only presets`, () => {
+      const writer = new WriterBuilder().compression(algorithm).twoBitExact()
+        .binnedQuality().splitNames().bytes8Key().build();
+      writer.writeRecordWithKey(Buffer.from("read1 desc"), sequence, quality, key);
+      const data = writer.finish();
+      const record = new ReaderBuilder().twoBitExact().binnedQuality().splitNames()
+        .bytes8Key().select("sequence", "key").build(data).nextRecord();
+      expect(record!.sequence).toEqual(sequence);
+      expect(record!.key).toEqual(key);
+      expect("name" in record!).toBe(false);
+
+      const projectedKey = new ReaderBuilder().twoBitExact().binnedQuality().splitNames()
+        .bytes8Key().select("key").build(data).nextRecord();
+      expect(projectedKey!.key).toEqual(key);
+
+      const keyWriter = new WriterBuilder().compression(algorithm).minimizers().build();
+      keyWriter.writeRecordWithKey(Buffer.alloc(0), Buffer.alloc(0), Buffer.alloc(0), key);
+      const keyRecord = new ReaderBuilder().minimizers()
+        .build(keyWriter.finish()).nextRecord();
+      expect(keyRecord!.key).toEqual(key);
+    });
+
+    test(`${algorithm} supports temp files and cleanup`, () => {
+      let path = "";
+      withTempFile((tmp) => {
+        path = tmp.path;
+        const writer = new WriterBuilder().compression(algorithm).buildTemp(tmp);
+        writer.writeRecord(Buffer.from("temp"), sequence, quality);
+        writer.finish();
+        const record = new ReaderBuilder().buildTemp(tmp).nextRecord();
+        expect(record!.sequence).toEqual(sequence);
+      });
+      expect(existsSync(path)).toBe(false);
+    });
+  }
+
+  test("invalid compression leaves the previous choice intact; none resets it", () => {
+    const builder = new WriterBuilder().compression("zstd");
+    try {
+      // @ts-expect-error exercising runtime validation
+      builder.compression("invalid");
+      throw new Error("expected invalid compression to fail");
+    } catch (error) {
+      expect((error as Error & { code: string }).code).toBe("InvalidArg");
+    }
+    const writer = builder.build();
+    writer.writeRecord(Buffer.from("name"), sequence, quality);
+    const compressed = writer.finish();
+    expect(compressed.readUInt16LE(4)).toBe(2);
+    expect(compressed[176]).toBe(1);
+    const reset = builder.compression("none").build();
+    reset.writeRecord(Buffer.from("name"), sequence, quality);
+    expect(reset.finish().readUInt16LE(4)).toBe(1);
   });
 });

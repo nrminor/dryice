@@ -16,7 +16,10 @@ fn temp_file_round_trips_records_and_cleans_up_explicitly() {
 
     {
         let file = temp.open().expect("temp file should open");
-        let mut writer = DryIceWriter::builder().inner(file).build();
+        let mut writer = DryIceWriter::builder()
+            .inner(file)
+            .build()
+            .expect("writer should build");
         for record in &records {
             writer
                 .write_record(record)
@@ -85,7 +88,10 @@ fn persist_moves_file_and_disarms_cleanup() {
 
         {
             let file = temp.open().expect("temp file should open");
-            let writer = DryIceWriter::builder().inner(file).build();
+            let writer = DryIceWriter::builder()
+                .inner(file)
+                .build()
+                .expect("writer should build");
             writer.finish().expect("finish should succeed");
         }
 

@@ -32,7 +32,7 @@ fn main() -> Result<(), dryice::DryIceError> {
         let mut writer = DryIceWriter::builder()
             .inner(file)
             .target_block_records(25)
-            .build();
+            .build()?;
 
         for record in &records {
             writer.write_record(record)?;

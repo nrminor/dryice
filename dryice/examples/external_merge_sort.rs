@@ -60,7 +60,7 @@ fn generate_records(total_records: usize) -> Vec<SeqRecord> {
     (0..total_records)
         .map(|i: usize| {
             let name = format!("read_{i:04}").into_bytes();
-            let bases = [b'A', b'C', b'G', b'T'];
+            let bases = b"ACGT";
             let seq: Vec<u8> = (0..80)
                 .map(|j: usize| bases[(i * 7 + j * 13) % 4])
                 .collect();
@@ -91,7 +91,7 @@ fn create_sorted_runs(
                 .inner(file)
                 .bytes8_key()
                 .target_block_records(25)
-                .build();
+                .build()?;
 
             for (key, record) in &keyed {
                 writer.write_record_with_key(*record, key)?;
@@ -134,7 +134,7 @@ fn merge_sorted_runs(sorted_runs: &[TempDryIceFile]) -> Result<Vec<u8>, DryIceEr
     let mut output_writer = DryIceWriter::builder()
         .inner(&mut output_buf)
         .bytes8_key()
-        .build();
+        .build()?;
 
     while let Some(entry) = heap.pop() {
         let reader = &readers[entry.run_index];

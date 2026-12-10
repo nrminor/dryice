@@ -30,7 +30,10 @@ fn main() -> Result<(), dryice::DryIceError> {
 
     // Write records with keys.
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).bytes8_key().build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .bytes8_key()
+        .build()?;
 
     for (record, key) in records.iter().zip(keys.iter()) {
         writer.write_record_with_key(record, key)?;

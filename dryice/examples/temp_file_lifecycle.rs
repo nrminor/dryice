@@ -22,7 +22,7 @@ fn main() -> Result<(), dryice::DryIceError> {
 
     let mut file = {
         let file = temp.open()?;
-        let mut writer = DryIceWriter::builder().inner(file).build();
+        let mut writer = DryIceWriter::builder().inner(file).build()?;
         for record in &records {
             writer.write_record(record)?;
         }

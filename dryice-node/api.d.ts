@@ -60,6 +60,7 @@ export declare class WriterBuilder {
   minimizers(): this
   minimizersWithSequences(): this
   minimizersWithNames(): this
+  compression(algorithm: 'none' | 'zstd' | 'lz4' | 'snappy'): this
   targetBlockRecords(n: number): this
   build(): Writer
   buildTemp(tempFile: TempFile): TempWriter

@@ -20,7 +20,7 @@
 //! let mut buf = Vec::new();
 //! let mut writer = DryIceWriter::builder()
 //!     .inner(&mut buf)
-//!     .build();
+//!     .build()?;
 //!
 //! let record = SeqRecord::new(
 //!     b"read1".to_vec(),
@@ -46,7 +46,7 @@
 //!     .binned_quality()
 //!     .split_names()
 //!     .target_block_records(4096)
-//!     .build();
+//!     .build()?;
 //!
 //! let record = SeqRecord::new(
 //!     b"instrument:run:flowcell 1:N:0:ATCACG".to_vec(),
@@ -69,7 +69,7 @@
 //! let mut writer = DryIceWriter::builder()
 //!     .inner(&mut buf)
 //!     .bytes8_key()
-//!     .build();
+//!     .build()?;
 //!
 //! let record = SeqRecord::new(
 //!     b"read1".to_vec(),
@@ -94,7 +94,7 @@
 //!     .inner(&mut buf)
 //!     .bytes16_key()
 //!     .empty_payload()
-//!     .build();
+//!     .build()?;
 //!
 //! writer.write_key_only(&Bytes16Key(*b"0000000000000001"))?;
 //! writer.write_key_only(&Bytes16Key(*b"0000000000000002"))?;
@@ -113,7 +113,7 @@
 //! let mut writer = DryIceWriter::builder()
 //!     .inner(&mut buf)
 //!     .minimizers_with_sequences()
-//!     .build();
+//!     .build()?;
 //!
 //! let record = SeqRecord::new(
 //!     b"read1".to_vec(),
@@ -137,7 +137,7 @@
 //!
 //! # fn example() -> Result<(), dryice::DryIceError> {
 //! let mut buf = Vec::new();
-//! let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+//! let mut writer = DryIceWriter::builder().inner(&mut buf).build()?;
 //! let record = SeqRecord::new(
 //!     b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec()
 //! )?;
@@ -168,7 +168,7 @@
 //!     .inner(&mut buf)
 //!     .bytes16_key()
 //!     .empty_payload()
-//!     .build();
+//!     .build()?;
 //! writer.write_key_only(&Bytes16Key(*b"0000000000000001"))?;
 //! writer.finish()?;
 //!
@@ -194,7 +194,7 @@
 //!
 //! # fn example() -> Result<(), dryice::DryIceError> {
 //! let mut buf = Vec::new();
-//! let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+//! let mut writer = DryIceWriter::builder().inner(&mut buf).build()?;
 //! let record = SeqRecord::new(
 //!     b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec()
 //! )?;
@@ -217,7 +217,7 @@
 //!
 //! # fn example() -> Result<(), dryice::DryIceError> {
 //! let mut buf1 = Vec::new();
-//! let mut writer1 = DryIceWriter::builder().inner(&mut buf1).build();
+//! let mut writer1 = DryIceWriter::builder().inner(&mut buf1).build()?;
 //! let record = SeqRecord::new(
 //!     b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec()
 //! )?;
@@ -226,7 +226,7 @@
 //!
 //! let mut buf2 = Vec::new();
 //! let mut reader = DryIceReader::new(buf1.as_slice())?;
-//! let mut writer2 = DryIceWriter::builder().inner(&mut buf2).build();
+//! let mut writer2 = DryIceWriter::builder().inner(&mut buf2).build()?;
 //! while reader.next_record()? {
 //!     writer2.write_record(&reader)?;
 //! }
@@ -252,7 +252,7 @@
 //!
 //! let mut file = {
 //!     let file = temp.open()?;
-//!     let mut writer = DryIceWriter::builder().inner(file).build();
+//!     let mut writer = DryIceWriter::builder().inner(file).build()?;
 //!     let record = SeqRecord::new(b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec())?;
 //!     writer.write_record(&record)?;
 //!     writer.finish()?
@@ -284,7 +284,7 @@
 //!     .two_bit_exact()
 //!     .binned_quality()
 //!     .split_names()
-//!     .build();
+//!     .build()?;
 //! let record = SeqRecord::new(
 //!     b"instrument:run 1:N:0".to_vec(),
 //!     b"ACGT".to_vec(),
@@ -335,6 +335,8 @@
 #[cfg(feature = "async")]
 pub mod async_io;
 mod block;
+mod compression;
+pub use compression::Compression;
 pub mod config;
 mod error;
 pub mod fields;

@@ -10,6 +10,26 @@ use thiserror::Error;
 /// feature errors, and integrity/decode failures.
 #[derive(Debug, Error)]
 pub enum DryIceError {
+    /// A compressed section could not be encoded or decoded.
+    #[error("section compression failed")]
+    CompressionFailure,
+    /// A requested compression backend is unavailable.
+    #[error("unsupported compression format: {format}")]
+    UnsupportedCompression {
+        /// Wire representation identifier.
+        format: u8,
+    },
+    /// A stored or logical block exceeds the configured safety ceiling.
+    #[error("block size {actual} exceeds limit {limit}")]
+    BlockLimitExceeded {
+        /// Configured maximum size in bytes.
+        limit: usize,
+        /// Size advertised or produced by the block.
+        actual: u64,
+    },
+    /// A previously failed stateful operation cannot be resumed.
+    #[error("operation cannot continue after an earlier failure")]
+    OperationFailed,
     /// An underlying I/O error occurred.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

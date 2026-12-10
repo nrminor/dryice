@@ -18,7 +18,10 @@ const RECORD_COUNT: usize = 10_000;
 
 fn prepare_dryice_raw(records: &[dryice::SeqRecord]) -> Vec<u8> {
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .build()
+        .expect("writer should build");
     for record in records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -31,7 +34,8 @@ fn prepare_dryice_two_bit_exact(records: &[dryice::SeqRecord]) -> Vec<u8> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .two_bit_exact()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -44,7 +48,8 @@ fn prepare_dryice_binned_quality(records: &[dryice::SeqRecord]) -> Vec<u8> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .binned_quality()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -57,7 +62,8 @@ fn prepare_dryice_split_names(records: &[dryice::SeqRecord]) -> Vec<u8> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .split_names()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -72,7 +78,8 @@ fn prepare_dryice_compact(records: &[dryice::SeqRecord]) -> Vec<u8> {
         .two_bit_exact()
         .binned_quality()
         .split_names()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in records {
         writer.write_record(record).expect("write should succeed");
     }
@@ -82,7 +89,11 @@ fn prepare_dryice_compact(records: &[dryice::SeqRecord]) -> Vec<u8> {
 
 fn prepare_dryice_keyed(records: &[dryice::SeqRecord]) -> Vec<u8> {
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).bytes8_key().build();
+    let mut writer = DryIceWriter::builder()
+        .inner(&mut buf)
+        .bytes8_key()
+        .build()
+        .expect("writer should build");
     for record in records {
         let key = compute_sort_key(record.sequence());
         writer
@@ -101,7 +112,8 @@ fn prepare_dryice_compact_keyed(records: &[dryice::SeqRecord]) -> Vec<u8> {
         .binned_quality()
         .split_names()
         .bytes8_key()
-        .build();
+        .build()
+        .expect("writer should build");
     for record in records {
         let key = compute_sort_key(record.sequence());
         writer

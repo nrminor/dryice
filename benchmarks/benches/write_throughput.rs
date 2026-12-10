@@ -22,7 +22,11 @@ fn bench_write_minimizer_workflows(
         |b| {
             b.iter(|| {
                 let mut buf = Vec::with_capacity(size);
-                let mut writer = DryIceWriter::builder().inner(&mut buf).minimizers().build();
+                let mut writer = DryIceWriter::builder()
+                    .inner(&mut buf)
+                    .minimizers()
+                    .build()
+                    .expect("writer should build");
                 for record in records {
                     if let Some(key) = compute_minimizer_key(record.sequence()) {
                         writer.write_key_only(&key).expect("write should succeed");
@@ -41,7 +45,8 @@ fn bench_write_minimizer_workflows(
                 let mut writer = DryIceWriter::builder()
                     .inner(&mut buf)
                     .minimizers_with_names()
-                    .build();
+                    .build()
+                    .expect("writer should build");
                 for record in records {
                     if let Some(key) = compute_minimizer_key(record.sequence()) {
                         writer
@@ -92,7 +97,10 @@ fn bench_write(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("dryice_raw", RECORD_COUNT), |b| {
         b.iter(|| {
             let mut buf = Vec::with_capacity(size * 2);
-            let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+            let mut writer = DryIceWriter::builder()
+                .inner(&mut buf)
+                .build()
+                .expect("writer should build");
             for record in &records {
                 writer.write_record(record).expect("write should succeed");
             }
@@ -108,7 +116,8 @@ fn bench_write(c: &mut Criterion) {
                 let mut writer = DryIceWriter::builder()
                     .inner(&mut buf)
                     .two_bit_exact()
-                    .build();
+                    .build()
+                    .expect("writer should build");
                 for record in &records {
                     writer.write_record(record).expect("write should succeed");
                 }
@@ -125,7 +134,8 @@ fn bench_write(c: &mut Criterion) {
                 .two_bit_exact()
                 .binned_quality()
                 .split_names()
-                .build();
+                .build()
+                .expect("writer should build");
             for record in &records {
                 writer.write_record(record).expect("write should succeed");
             }
@@ -140,7 +150,11 @@ fn bench_write(c: &mut Criterion) {
             .collect();
         b.iter(|| {
             let mut buf = Vec::with_capacity(size * 2);
-            let mut writer = DryIceWriter::builder().inner(&mut buf).bytes8_key().build();
+            let mut writer = DryIceWriter::builder()
+                .inner(&mut buf)
+                .bytes8_key()
+                .build()
+                .expect("writer should build");
             for (record, key) in records.iter().zip(keys.iter()) {
                 writer
                     .write_record_with_key(record, key)

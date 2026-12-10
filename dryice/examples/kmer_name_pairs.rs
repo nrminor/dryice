@@ -27,7 +27,7 @@ fn main() -> Result<(), dryice::DryIceError> {
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
         .minimizers_with_names()
-        .build();
+        .build()?;
 
     for record in &records {
         if let Some(key) = DefaultMinimizer64::try_from_sequence(record.sequence())? {

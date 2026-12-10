@@ -216,7 +216,7 @@ impl SequenceCodec for TwoBitExactCodec {
         }
 
         let mut packed_words: Vec<u64> = Vec::with_capacity(packed_word_count);
-        for chunk in encoded[..packed_byte_len].chunks_exact(8) {
+        for chunk in encoded[..packed_byte_len].as_chunks::<8>().0 {
             packed_words.push(u64::from_le_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]));
@@ -355,7 +355,7 @@ impl SequenceCodec for TwoBitLossyNCodec {
         }
 
         let mut packed_words: Vec<u64> = Vec::with_capacity(packed_word_count);
-        for chunk in encoded[..packed_byte_len].chunks_exact(8) {
+        for chunk in encoded[..packed_byte_len].as_chunks::<8>().0 {
             packed_words.push(u64::from_le_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]));

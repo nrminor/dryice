@@ -269,7 +269,7 @@ mod tests {
     fn omitted_produces_empty() {
         let name = b"@some_read_name";
         let encoded = OmittedNameCodec::encode(name).expect("encode should succeed");
-        assert!(encoded.is_empty());
+        assert_eq!(encoded, b"");
         let decoded =
             OmittedNameCodec::decode(&encoded, name.len()).expect("decode should succeed");
         assert_eq!(OmittedNameCodec::as_bytes(&decoded), b"");
@@ -292,7 +292,7 @@ mod tests {
         let decoded = SplitNameCodec::decode(&encoded, name.len()).expect("decode should succeed");
         assert_eq!(decoded.as_bytes(), name);
         assert_eq!(decoded.id(), name.as_slice());
-        assert!(decoded.description().is_empty());
+        assert_eq!(decoded.description(), b"");
     }
 
     #[test]
@@ -323,6 +323,6 @@ mod tests {
         // not as content.
         assert_eq!(decoded.as_bytes(), b"id");
         assert_eq!(decoded.id(), b"id");
-        assert!(decoded.description().is_empty());
+        assert_eq!(decoded.description(), b"");
     }
 }

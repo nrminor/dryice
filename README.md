@@ -104,13 +104,15 @@ Each block is self-describing. Its header carries the codec type tags for sequen
 
 #### Block Header
 
-The block header is 152 bytes and contains two kinds of information: semantic metadata (what codecs were used, how many records, whether record keys are present) and layout metadata (byte ranges for each section within the block). The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
+The v1 block header is 152 bytes and contains two kinds of information: semantic metadata (what codecs were used, how many records, whether record keys are present) and layout metadata (byte ranges for each section within the block). The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
+
+Compressed files use v2 with a 200-byte block header describing independent field sections. Readers support both versions; uncompressed writers preserve v1 output.
 
 The five section ranges (index, names, sequences, qualities, record keys) use `{ offset, len }` pairs relative to the start of the block's payload area. Optional sections like names, qualities, and record keys use zero-length ranges when absent, and the reader determines presence from the codec tags and key metadata.
 
 #### Record Index
 
-Each block contains a fixed-width record index with one 24-byte entry per record. Each entry stores byte offsets and lengths into the block's payload sections for that record's name, sequence, and quality data. This gives constant-time access to any record's fields within the block without scanning the payload data, and it allows the reader to skip fields it doesn't need.
+Each block contains a fixed-width record index with one 24-byte entry per record. Offsets address decompressed, still-field-encoded sections; lengths describe the original field bytes. Successive offsets and the logical section length delimit encoded spans. Readers can avoid decoding unselected fields, but this does not promise skipped disk I/O or random record access.
 
 #### Record Keys
 
@@ -126,7 +128,7 @@ The `dryice` Rust library is designed around three core principles: parser indep
 
 The write-side boundary is the `SeqRecordLike` trait. Any type that can provide borrowed byte slices for name, sequence, and quality fields can be written into a `dryice` file without conversion into a crate-owned type. This means users of `noodles`, `needletail`, or any other Rust sequencing library can implement `SeqRecordLike` for their record types and write them directly.
 
-The read-side boundary is the `DryIceReader` itself, which implements `SeqRecordLike` for the current record. After calling `next_record()`, the reader's `name()`, `sequence()`, and `quality()` methods return borrowed slices into block-owned buffers with no per-record heap allocation. For users who prefer iterator ergonomics, `into_records()` provides a standard `Iterator` that yields owned `SeqRecord` values.
+The read-side boundary is the `DryIceReader` itself, which implements `SeqRecordLike` for the current record. After calling `next_record()`, the reader's `name()`, `sequence()`, and `quality()` methods return borrowed slices into owned buffers. Identity codecs avoid per-record copies; other codecs may allocate scratch storage while preparing those slices. For users who prefer iterator ergonomics, `into_records()` provides a standard `Iterator` that yields owned `SeqRecord` values.
 
 Sequence, quality, and name encodings are selected via type parameters on the writer and reader, with sensible defaults. The writer builder uses typestate transitions to configure codecs and record keys:
 
@@ -138,12 +140,30 @@ let writer = DryIceWriter::builder()
     .split_names()
     .bytes8_key()
     .target_block_records(4096)
-    .build();
+    .build()?;
 ```
 
 All codec and key traits are public, so users can implement their own encodings and key types. The type system ensures that readers and writers always have a real codec implementation behind them, and codec mismatches between writer and reader are caught at block-load time with clear error messages.
 
 An `async` feature flag enables `AsyncDryIceWriter` and `AsyncDryIceReader` types that work with `tokio::io::AsyncRead` / `AsyncWrite`. Block building and codec encoding remain synchronous; only the I/O operations are async. The same builder produces sync or async writers via `build()` or `build_async()`.
+
+### Native section compression
+
+Enable `zstd` (also available as `compression`), `lz4`, or `snappy`, then select the pure-Rust compressor:
+
+```rust
+use dryice::{Compression, DryIceWriter};
+
+let writer = DryIceWriter::builder()
+    .inner(file)
+    .compression(Compression::Zstd) // or Lz4 / Snappy
+    .target_block_bytes(256 * 1024)
+    .build()?;
+```
+
+Names, sequences, and qualities compress independently; index and keys stay raw. Compression works across Rust sync, async, and mmap readers, including selective decoding. Writers remain uncompressed by default.
+
+Byte targets are soft, pre-compression flush thresholds; the separate configurable block-payload ceiling defaults to 1 GiB, not a total-memory cap.
 
 ### Temporary file lifecycle
 
@@ -157,7 +177,7 @@ let temp = TempDryIceFile::new()?;
 
 {
     let file = temp.open()?;
-    let mut writer = DryIceWriter::builder().inner(file).build();
+    let mut writer = DryIceWriter::builder().inner(file).build()?;
     let record = SeqRecord::new(b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec())?;
     writer.write_record(&record)?;
     writer.finish()?;
@@ -231,7 +251,7 @@ use dryice::{DefaultMinimizer64, DryIceWriter, SeqRecord};
 let mut writer = DryIceWriter::builder()
     .inner(Vec::new())
     .minimizers_with_sequences() // use minimizers with default settings as keys, and only keep sequence payloads
-    .build();
+    .build()?;
 
 // Equivalent builder choices:
 //   .minimizer_key_default()
@@ -255,7 +275,7 @@ At the power-user level, the same family can be selected with fully explicit par
 let writer = DryIceWriter::builder()
     .inner(Vec::new())
     .minimizer_key::<31, 15>() // use a minimizer from 31-mers in 15 bp windows
-    .build();
+    .build()?;
 
 // Equivalent to:
 //   .record_key::<Minimizer64<31, 15>>()

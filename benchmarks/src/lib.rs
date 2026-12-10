@@ -15,7 +15,7 @@ use dryice::{Bytes8Key, DefaultMinimizer64, SeqRecord};
 /// happen with the hardcoded generation logic).
 #[must_use]
 pub fn generate_records(count: usize) -> Vec<SeqRecord> {
-    let bases = [b'A', b'C', b'G', b'T'];
+    let bases = b"ACGT";
 
     (0..count)
         .map(|i| {

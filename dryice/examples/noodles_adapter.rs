@@ -52,7 +52,7 @@ fn main() -> Result<(), dryice::DryIceError> {
 
     // Write them into dryice using the newtype wrapper.
     let mut buf = Vec::new();
-    let mut writer = DryIceWriter::builder().inner(&mut buf).build();
+    let mut writer = DryIceWriter::builder().inner(&mut buf).build()?;
 
     for record in &noodles_records {
         let wrapped = NoodlesRecord(record.clone());

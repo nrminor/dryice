@@ -2,8 +2,7 @@
 //!
 //! This module is available behind the `mmap` feature flag and provides
 //! a reader that maps a `dryice` file into memory via `memmap2`,
-//! parsing blocks directly from the mapped region with no buffer
-//! allocation for block loading.
+//! loading sections from the mapped region into reusable block-owned buffers.
 
 use std::{fs::File, marker::PhantomData};
 
@@ -16,8 +15,10 @@ use crate::{
         quality::{QualityCodec, RawQualityCodec},
         sequence::{RawAsciiCodec, SequenceCodec},
     },
+    config::DEFAULT_MAX_BLOCK_BYTES,
     error::DryIceError,
-    format::{BLOCK_HEADER_SIZE, FILE_HEADER_SIZE, MAGIC, VERSION_MAJOR},
+    fields::{AllFields, Key, SelectionPlan},
+    format::{self, FILE_HEADER_SIZE},
     key::{NoRecordKey, RecordKey},
     record::{SeqRecord, SeqRecordExt, SeqRecordLike},
 };
@@ -25,8 +26,8 @@ use crate::{
 /// A memory-mapped reader for the `dryice` format.
 ///
 /// Maps the entire file into the process address space and parses
-/// blocks directly from the mapped region. No buffer allocation
-/// occurs for block loading — the OS page cache handles I/O.
+/// blocks from the mapped region. Stored sections are copied into reusable
+/// block-owned buffers; selected compressed fields are decompressed on demand.
 ///
 /// The reader implements [`SeqRecordLike`] for the current record,
 /// providing zero-copy access just like the sync and async readers.
@@ -39,6 +40,10 @@ pub struct MmapDryIceReader<
     mmap: Mmap,
     cursor: usize,
     current_block: Option<BlockDecoder>,
+    version: u16,
+    max_block_bytes: usize,
+    failed: bool,
+    finished: bool,
     _codec: PhantomData<S>,
     _quality: PhantomData<Q>,
     _name: PhantomData<N>,
@@ -83,25 +88,16 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> MmapDryIceReader<S, Q, 
     }
 
     fn from_mmap(mmap: Mmap) -> Result<Self, DryIceError> {
-        if mmap.len() < FILE_HEADER_SIZE {
-            return Err(DryIceError::InvalidMagic);
-        }
-
-        if mmap[0..4] != MAGIC {
-            return Err(DryIceError::InvalidMagic);
-        }
-
-        let major = u16::from_le_bytes([mmap[4], mmap[5]]);
-        if major != VERSION_MAJOR {
-            return Err(DryIceError::UnsupportedFormatVersion {
-                version: u32::from(major),
-            });
-        }
+        let (version, _) = format::read_file_header(&mut &mmap[..])?;
 
         Ok(Self {
             mmap,
             cursor: FILE_HEADER_SIZE,
             current_block: None,
+            version,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            failed: false,
+            finished: false,
             _codec: PhantomData,
             _quality: PhantomData,
             _name: PhantomData,
@@ -119,32 +115,67 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> MmapDryIceReader<S, Q, 
     /// Returns an error if a block header or payload is corrupt, or
     /// if codec tags don't match.
     pub fn next_record(&mut self) -> Result<bool, DryIceError> {
+        self.next_record_prepared::<AllFields>()
+    }
+
+    /// Set the stored/logical block payload ceiling before the first read.
+    ///
+    /// Defaults to 1 GiB, excluding headers, capacity slack, backend workspace,
+    /// and field-codec expansion.
+    ///
+    /// # Errors
+    /// Returns an error for zero or after reading has started.
+    pub fn with_max_block_bytes(mut self, limit: usize) -> Result<Self, DryIceError> {
+        if limit == 0 || self.cursor != FILE_HEADER_SIZE || self.failed || self.finished {
+            return Err(DryIceError::InvalidReaderConfiguration(
+                "set a nonzero block byte limit before reading",
+            ));
+        }
+        self.max_block_bytes = limit;
+        Ok(self)
+    }
+
+    fn next_record_prepared<P: SelectionPlan>(&mut self) -> Result<bool, DryIceError> {
+        if self.failed {
+            return Err(DryIceError::OperationFailed);
+        }
+        if self.finished {
+            return Ok(false);
+        }
+        self.failed = true;
+        let result = self.advance_prepared::<P>();
+        match &result {
+            Ok(has_record) => {
+                self.failed = false;
+                self.finished = !has_record;
+            },
+            Err(_) => self.current_block = None,
+        }
+        result
+    }
+
+    fn advance_prepared<P: SelectionPlan>(&mut self) -> Result<bool, DryIceError> {
         if let Some(block) = &mut self.current_block
-            && block.advance::<S, Q, N, crate::fields::AllFields>()?
+            && block.advance::<S, Q, N, P>()?
         {
             return Ok(true);
         }
-
         loop {
-            if self.cursor >= self.mmap.len() {
+            if self.cursor == self.mmap.len() {
                 self.current_block = None;
                 return Ok(false);
             }
-
-            if self.cursor + BLOCK_HEADER_SIZE > self.mmap.len() {
+            let header_size = format::block_header_size(self.version);
+            if header_size > self.mmap.len() - self.cursor {
                 return Err(DryIceError::CorruptBlockHeader {
                     message: "truncated block header in mapped file",
                 });
             }
-
-            let header_bytes = &self.mmap[self.cursor..self.cursor + BLOCK_HEADER_SIZE];
-            let header = crate::format::read_block_header(&mut &*header_bytes)?.ok_or(
-                DryIceError::CorruptBlockHeader {
-                    message: "unexpected EOF parsing block header from mapped bytes",
-                },
+            let header = format::parse_block_header(
+                &self.mmap[self.cursor..self.cursor + header_size],
+                self.version,
             )?;
-            self.cursor += BLOCK_HEADER_SIZE;
-
+            self.cursor += header_size;
             if header.sequence_codec_tag != S::TYPE_TAG {
                 return Err(DryIceError::SequenceCodecMismatch {
                     expected: S::TYPE_TAG,
@@ -163,26 +194,19 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> MmapDryIceReader<S, Q, 
                     found: header.name_codec_tag,
                 });
             }
-
-            let payload_size = Self::compute_payload_size(&header);
-
-            debug_assert!(
-                header.record_count == 0 || payload_size > 0,
-                "non-empty block should have non-zero payload size"
-            );
-
-            if self.cursor + payload_size > self.mmap.len() {
+            let payload_size = header.validate_layout(self.max_block_bytes)?;
+            if payload_size > self.mmap.len() - self.cursor {
                 return Err(DryIceError::CorruptBlockLayout {
                     message: "block payload extends beyond mapped file",
                 });
             }
-
-            let payload = &self.mmap[self.cursor..self.cursor + payload_size];
+            let mut payload = &self.mmap[self.cursor..self.cursor + payload_size];
             self.cursor += payload_size;
-
-            let mut decoder = BlockDecoder::from_header_and_reader(header, &mut &*payload)?;
-            if decoder.advance::<S, Q, N, crate::fields::AllFields>()? {
-                self.current_block = Some(decoder);
+            let block = self
+                .current_block
+                .get_or_insert_with(|| BlockDecoder::new(header.clone(), self.max_block_bytes));
+            block.load(header, &mut payload)?;
+            if block.advance::<S, Q, N, P>()? {
                 return Ok(true);
             }
         }
@@ -199,22 +223,6 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> MmapDryIceReader<S, Q, 
             records.push(self.to_seq_record()?);
         }
         Ok(records)
-    }
-
-    fn compute_payload_size(header: &crate::block::header::BlockHeader) -> usize {
-        let to_usize = |v: u64| usize::try_from(v).expect("section length fits in usize");
-        let mut size = to_usize(header.index.len);
-        if let Some(names) = header.names {
-            size += to_usize(names.len);
-        }
-        size += to_usize(header.sequences.len);
-        if let Some(quals) = header.qualities {
-            size += to_usize(quals.len);
-        }
-        if let Some(keys) = header.record_keys {
-            size += to_usize(keys.len);
-        }
-        size
     }
 }
 
@@ -241,7 +249,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey> MmapDryIceRe
     /// Returns an error if advancing to the next record fails or if the key
     /// section is missing or incompatible with `K`.
     pub fn next_key(&mut self) -> Result<Option<K>, DryIceError> {
-        if self.next_record()? {
+        if self.next_record_prepared::<Key>()? {
             Ok(Some(self.record_key()?))
         } else {
             Ok(None)

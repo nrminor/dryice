@@ -43,16 +43,20 @@ lint-all:
 # === Testing ===
 
 # Run tests with nextest (--no-tests=pass allows empty test suites)
-test:
-    cargo nextest run --all-features --no-tests=pass
+test: _python-env
+    PYO3_PYTHON="{{justfile_directory()}}/dryice-python/.venv/bin/python" cargo nextest run --all-features --no-tests=pass
+
+# Run core library tests without linking the language wrappers
+test-core *args:
+    cargo test -p dryice-bio {{args}}
 
 # Run all tests including ignored
-test-all:
-    cargo nextest run --all-features --run-ignored all --no-tests=pass
+test-all: _python-env
+    PYO3_PYTHON="{{justfile_directory()}}/dryice-python/.venv/bin/python" cargo nextest run --all-features --run-ignored all --no-tests=pass
 
 # Run tests with verbose output
-test-verbose:
-    cargo nextest run --all-features --no-capture --no-tests=pass
+test-verbose: _python-env
+    PYO3_PYTHON="{{justfile_directory()}}/dryice-python/.venv/bin/python" cargo nextest run --all-features --no-capture --no-tests=pass
 
 # === Building ===
 
@@ -94,9 +98,12 @@ prepare-push: check-all
 
 # === Python Wrapper ===
 
+_python-env:
+    uv sync --project dryice-python --locked --inexact --group dev --no-install-project
+
 # Build and install the Python wrapper for development
-python-build:
-    cd dryice-python && uv sync --group dev --no-install-project && .venv/bin/maturin develop
+python-build: _python-env
+    cd dryice-python && env -u CONDA_PREFIX VIRTUAL_ENV="{{justfile_directory()}}/dryice-python/.venv" .venv/bin/maturin develop --uv
 
 # Run Python wrapper tests
 python-test: python-build
@@ -108,12 +115,19 @@ check-python: check python-test
 
 # === Node Wrapper ===
 
+_node-env:
+    cd dryice-node && bun install --frozen-lockfile --ignore-scripts
+
 # Build the Node wrapper native module
-node-build:
+node-build: _node-env
     cd dryice-node && bun run build:debug
 
+# Check the Node wrapper declarations and tests
+node-typecheck: _node-env
+    cd dryice-node && bun run typecheck
+
 # Run Node wrapper tests
-node-test: node-build
+node-test: node-build node-typecheck
     cd dryice-node && bun test
 
 # Run all checks including Node

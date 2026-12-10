@@ -148,6 +148,11 @@ class WriterBuilder {
     return this
   }
 
+  compression(algorithm) {
+    this.#inner.compression(algorithm)
+    return this
+  }
+
   targetBlockRecords(n) {
     this.#inner.targetBlockRecords(n)
     return this

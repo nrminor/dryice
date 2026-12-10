@@ -20,7 +20,7 @@ use dryice::{DryIceWriter, SeqRecord};
 let mut buf = Vec::new();
 let mut writer = DryIceWriter::builder()
     .inner(&mut buf)
-    .build();
+    .build()?;
 
 let record = SeqRecord::new(
     b"read1".to_vec(),
@@ -44,7 +44,7 @@ let mut writer = DryIceWriter::builder()
     .binned_quality()      // QualityCodec -> BinnedQualityCodec
     .split_names()         // NameCodec -> SplitNameCodec
     .target_block_records(4096)
-    .build();
+    .build()?;
 ```
 
 Available builder convenience methods for codecs:
@@ -68,7 +68,7 @@ use dryice::{Bytes8Key, DryIceWriter, SeqRecord};
 let mut writer = DryIceWriter::builder()
     .inner(file)
     .bytes8_key()          // RecordKey -> Bytes8Key
-    .build();
+    .build()?;
 
 let record = SeqRecord::new(b"r1".to_vec(), b"ACGT".to_vec(), b"!!!!".to_vec())?;
 let key = Bytes8Key(*b"sortkey!");
@@ -237,7 +237,7 @@ Enable with `dryice = { features = ["async"] }`. Provides `AsyncDryIceWriter` an
 let mut writer = DryIceWriter::builder()
     .inner(async_file)
     .two_bit_exact()
-    .build_async();
+    .build_async()?;
 
 writer.write_record(&record).await?;
 writer.finish().await?;

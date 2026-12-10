@@ -6,15 +6,55 @@
 //! quality, and name codecs are selected via type parameters on the
 //! builder, not through this config.
 
+use crate::{Compression, DryIceError};
+
+pub(crate) const DEFAULT_MAX_BLOCK_BYTES: usize = 1 << 30;
+
 /// Top-level configuration for a [`DryIceWriter`](crate::DryIceWriter).
 ///
 /// This struct carries block layout policy. Sequence, quality, and name
 /// codecs are selected via type parameters on the writer builder, not
 /// through this struct.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DryIceWriterOptions {
     /// Block layout and sizing policy.
     pub layout: BlockLayoutOptions,
+    /// Optional independent field-section compression.
+    pub compression: Compression,
+    /// Ceiling applied separately to stored and logical block payload bytes.
+    pub max_block_bytes: usize,
+}
+
+impl Default for DryIceWriterOptions {
+    fn default() -> Self {
+        Self {
+            layout: BlockLayoutOptions::default(),
+            compression: Compression::None,
+            max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+        }
+    }
+}
+
+impl DryIceWriterOptions {
+    /// Check block sizing and safety limits.
+    ///
+    /// # Errors
+    /// Returns an error if the block target or maximum is zero.
+    pub fn validate(&self) -> Result<(), DryIceError> {
+        if self.max_block_bytes == 0 {
+            return Err(DryIceError::InvalidWriterConfiguration(
+                "max block bytes must be nonzero",
+            ));
+        }
+        let (BlockSizePolicy::TargetRecords(target) | BlockSizePolicy::TargetBytes(target)) =
+            self.layout.block_size;
+        if target == 0 {
+            return Err(DryIceError::InvalidWriterConfiguration(
+                "block target must be nonzero",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Block size policy for the writer.
@@ -23,7 +63,9 @@ pub enum BlockSizePolicy {
     /// Target a specific number of records per block.
     TargetRecords(usize),
 
-    /// Target a specific approximate byte size per block.
+    /// Soft target for index, key, and field-encoded bytes before compression.
+    /// A whole record is appended before a reached or crossed target flushes.
+    /// This does not limit allocated capacity or total process memory.
     TargetBytes(usize),
 }
 

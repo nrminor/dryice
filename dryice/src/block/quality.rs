@@ -221,6 +221,6 @@ mod tests {
     fn omitted_produces_empty() {
         let qual = b"!!!!####";
         let encoded = OmittedQualityCodec::encode(qual).expect("encode should succeed");
-        assert!(encoded.is_empty());
+        assert_eq!(encoded, b"");
     }
 }

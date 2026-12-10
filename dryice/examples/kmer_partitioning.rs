@@ -41,12 +41,10 @@ fn main() -> Result<(), dryice::DryIceError> {
         .iter()
         .map(|bucket| {
             let file = bucket.open()?;
-            Ok::<_, dryice::DryIceError>(
-                DryIceWriter::builder()
-                    .inner(file)
-                    .prefix_kmers_with_names()
-                    .build(),
-            )
+            DryIceWriter::builder()
+                .inner(file)
+                .prefix_kmers_with_names()
+                .build()
         })
         .collect::<Result<Vec<_>, _>>()?;
 
