@@ -33,6 +33,31 @@ for record in reader:
     print(record.name, record.sequence)
 ```
 
+### Records without quality
+
+Use the same writer with explicit quality omission. Pass `None` for absent quality;
+`b""` instead means a quality field is present but empty. A quality-retaining
+writer rejects `None`.
+
+```python
+writer = di.WriterBuilder().omit_quality().build()
+writer.write_record(b"contig", b"ACGT", None)
+data = writer.finish()
+record = next(iter(di.ReaderBuilder().omit_quality().build(data)))
+assert (record.name, record.sequence, record.quality) == (b"contig", b"ACGT", None)
+```
+
+Writers do not validate record structure by default. Use
+`di.WriterBuilder().validate_records(True)` to require a nonempty sequence and,
+when quality is present, matching sequence and quality lengths. Validation occurs
+before quality projection. Codec and format constraints still apply by default.
+
+Full-record readers are also unchecked by default. To validate each decoded
+record before exposing it, use `di.ReaderBuilder().validate_records(True)`
+(and match the writer's codec settings, such as `.omit_quality()`). Validation
+errors are raised while iterating. Checked reads cannot be combined with a
+partial projection: the builder rejects that configuration.
+
 ### Temporary files
 
 For filesystem-backed intermediate data, use `temp_file()` as a context manager. The temporary file is cleaned up when the context exits; cleanup failures are emitted as Python warnings rather than being written directly to stderr by the library.

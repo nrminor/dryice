@@ -6,7 +6,7 @@
 //!
 //! Run with: `cargo run --example record_keys`
 
-use dryice::{Bytes8Key, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
+use dryice::{Bytes8Key, DryIceReader, DryIceWriter, SeqRecord};
 
 fn main() -> Result<(), dryice::DryIceError> {
     let records = [

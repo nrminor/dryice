@@ -8,8 +8,7 @@
 //! Run with: `cargo run --example compact_codecs`
 
 use dryice::{
-    BinnedQualityCodec, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike, SplitNameCodec,
-    TwoBitExactCodec,
+    BinnedQualityCodec, DryIceReader, DryIceWriter, SeqRecord, SplitNameCodec, TwoBitExactCodec,
 };
 
 #[allow(clippy::cast_precision_loss)]

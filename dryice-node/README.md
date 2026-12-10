@@ -159,3 +159,18 @@ const writer = new WriterBuilder().compression("zstd").build();
 ```
 
 Other choices are `lz4` and `snappy`.
+
+### Sequence-only records and validation
+
+Use `omitQuality()` on both builders for raw name-and-sequence records without stored qualities. Pass `null` (or `undefined`) for absent input quality; an empty `Buffer` is still a present quality. Full reads of omitted-quality files have no `quality` property. Quality-retaining writers reject absent input even when validation is disabled.
+
+```ts
+const writer = new WriterBuilder().omitQuality().build()
+writer.writeRecord(Buffer.from('contig'), Buffer.from('ACGT'), null)
+const data = writer.finish()
+const record = new ReaderBuilder().omitQuality().build(data).nextRecord()
+```
+
+Writers default to unchecked semantic validation. Call `.validateRecords(true)` to reject empty sequences and mismatched sequence/quality lengths before projection; codec and file integrity checks still apply in unchecked mode. The omitted-quality profile also supports `.bytes8Key()`, compression, and temporary files. Selective reads return only selected fields; selecting quality from an omitted-quality profile is unsupported.
+
+Readers also default to unchecked rows. Use `new ReaderBuilder().validateRecords(true)` to validate each full row as it is read; malformed rows raise an error during iteration. Combine it with `.omitQuality()` for sequence-only rows. Checked reads reject partial field selections at build time because those selections cannot validate a full row.

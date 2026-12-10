@@ -7,7 +7,7 @@
 //!
 //! Run with: `cargo run --example custom_codec`
 
-use dryice::{DryIceError, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike, SequenceCodec};
+use dryice::{DryIceError, DryIceReader, DryIceWriter, SeqRecord, SequenceCodec};
 
 struct RunLengthCodec;
 

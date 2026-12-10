@@ -1,6 +1,9 @@
 //! Quality codec trait and built-in implementations.
 
-use crate::error::DryIceError;
+use crate::{
+    error::DryIceError,
+    record::{QualityPresence, WithQuality, WithoutQuality},
+};
 
 /// A quality score encoding strategy for `dryice` blocks.
 ///
@@ -10,6 +13,15 @@ use crate::error::DryIceError;
 /// implementations, but users can implement this trait for custom
 /// encodings.
 pub trait QualityCodec: Sized {
+    /// Whether decoded records retain a quality field.
+    ///
+    /// Custom retaining codecs use [`WithQuality`]; omission codecs use
+    /// [`WithoutQuality`]. This describes storage shape, not validation.
+    /// The existing wire format reserves the omitted-quality tag for absence;
+    /// codecs using that tag must declare `WithoutQuality`, and other tags
+    /// must declare `WithQuality`.
+    type Retention: QualityPresence;
+
     /// Stable type tag written into block headers.
     const TYPE_TAG: [u8; 16];
 
@@ -70,6 +82,8 @@ pub trait QualityCodec: Sized {
 pub struct RawQualityCodec;
 
 impl QualityCodec for RawQualityCodec {
+    type Retention = WithQuality;
+
     const TYPE_TAG: [u8; 16] = *b"dryi:qual:raw!!!";
     const LOSSY: bool = false;
     const IS_IDENTITY: bool = true;
@@ -129,6 +143,8 @@ fn bin_phred(phred: u8) -> u8 {
 }
 
 impl QualityCodec for BinnedQualityCodec {
+    type Retention = WithQuality;
+
     const TYPE_TAG: [u8; 16] = *b"dryi:qual:binned";
     const LOSSY: bool = true;
 
@@ -154,7 +170,19 @@ impl QualityCodec for BinnedQualityCodec {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OmittedQualityCodec;
 
+/// Check that the codec's declared shape agrees with its wire representation.
+pub(crate) fn validate_presence<Q: QualityCodec>() -> Result<(), DryIceError> {
+    if Q::Retention::PRESENT == (Q::TYPE_TAG == OmittedQualityCodec::TYPE_TAG) {
+        return Err(DryIceError::InvalidWriterConfiguration(
+            "quality presence must agree with the reserved omitted-quality codec tag",
+        ));
+    }
+    Ok(())
+}
+
 impl QualityCodec for OmittedQualityCodec {
+    type Retention = WithoutQuality;
+
     const TYPE_TAG: [u8; 16] = *b"dryi:qual:omittd";
     const LOSSY: bool = true;
 

@@ -74,6 +74,10 @@
 !/dryice/examples/README.md
 !/dryice/tests
 !/dryice/tests/round_trip.rs
+!/dryice/tests/record_states.rs
+!/dryice/tests/reader_configuration.rs
+!/dryice/tests/record_admission.rs
+!/dryice/tests/record_readback.rs
 !/dryice/tests/async_round_trip.rs
 !/dryice/tests/mmap_round_trip.rs
 !/dryice/tests/temp.rs

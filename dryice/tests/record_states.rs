@@ -1,0 +1,114 @@
+use dryice::{
+    Checked, DryIceError, SeqRecord, SeqRecordExt, SeqRecordLike, SeqRecordView, Unchecked,
+    WithQuality, WithoutQuality,
+};
+
+#[test]
+fn constructors_distinguish_presence_and_validation() {
+    let raw: SeqRecord<WithQuality, Unchecked> =
+        SeqRecord::from_slices(b"r", b"AC", b"!").expect("test record should be valid");
+    assert_eq!(raw.quality(), b"!");
+    assert!(matches!(
+        raw.try_into_fastq(),
+        Err(DryIceError::MismatchedSequenceAndQualityLengths { .. })
+    ));
+    let raw: SeqRecord<WithoutQuality, Unchecked> = SeqRecord::from_sequence(b"r", b"");
+    assert!(raw.try_into_fasta().is_err());
+    let read: SeqRecord<WithQuality, Checked> =
+        SeqRecord::fastq(b"r", b"AC", b"!!").expect("test record should be valid");
+    let contig: SeqRecord<WithoutQuality, Checked> =
+        SeqRecord::fasta(b"c", b"AC").expect("test record should be valid");
+    assert_eq!(read.as_view().to_owned().quality(), b"!!");
+    assert_eq!(contig.as_view().to_owned().sequence(), b"AC");
+}
+
+#[test]
+fn equality_ignores_private_validation_evidence() {
+    let checked = SeqRecord::fastq(b"r", b"AC", b"!!")
+        .expect("test record should be valid")
+        .into_unchecked();
+    let raw = SeqRecord::from_slices(b"r", b"AC", b"!!").expect("test record should be valid");
+    assert_eq!(checked, raw);
+    assert_eq!(checked.as_view(), raw.as_view());
+    assert!(!format!("{checked:?}").contains("evidence"));
+    assert!(!format!("{:?}", checked.as_view()).contains("evidence"));
+}
+
+#[test]
+fn legacy_owned_conversion_uses_only_the_bound_view() {
+    struct Adapter;
+    impl SeqRecordLike for Adapter {
+        fn name(&self) -> &[u8] {
+            panic!("must not refetch name")
+        }
+        fn sequence(&self) -> &[u8] {
+            panic!("must not refetch sequence")
+        }
+        fn quality(&self) -> &[u8] {
+            panic!("must not refetch quality")
+        }
+        fn as_view(&self) -> SeqRecordView<'_> {
+            SeqRecordView::fastq(b"r", b"AC", b"!!")
+                .expect("test record should be valid")
+                .into_unchecked()
+        }
+    }
+    let record = Adapter
+        .to_seq_record()
+        .expect("test record should be valid");
+    assert_eq!(record.name(), b"r");
+    assert_eq!(record.sequence(), b"AC");
+    assert_eq!(record.quality(), b"!!");
+    assert!(record.try_into_fastq().is_ok());
+}
+
+#[test]
+fn borrowed_and_owned_transitions_preserve_shape_and_fields() {
+    let view = SeqRecordView::fastq(b"r", b"AC", b"!!").expect("test record should be valid");
+    let owned = view.to_owned();
+    let raw: SeqRecord<WithQuality, Unchecked> = owned.into_unchecked();
+    let adapted: SeqRecordView<'_, WithQuality, Unchecked> = (&raw).into();
+    let checked = adapted
+        .try_into_fastq()
+        .expect("test record should be valid");
+    assert_eq!(
+        (checked.name(), checked.sequence(), checked.quality()),
+        (&b"r"[..], &b"AC"[..], &b"!!"[..])
+    );
+
+    let contig = SeqRecord::fasta(b"c", b"AC")
+        .expect("test record should be valid")
+        .into_unchecked();
+    let borrowed: SeqRecordView<'_, WithoutQuality, Unchecked> = (&contig).into();
+    assert_eq!(
+        borrowed
+            .try_into_fasta()
+            .expect("test record should be valid")
+            .sequence(),
+        b"AC"
+    );
+}
+
+#[test]
+fn checked_constructors_reject_empty_and_mismatched_fields() {
+    assert!(SeqRecord::fastq(b"r", b"", b"").is_err());
+    assert!(SeqRecordView::fasta(b"r", b"").is_err());
+    assert!(SeqRecordView::fastq(b"r", b"AC", b"!").is_err());
+    assert!(SeqRecord::from_slices(b"r", b"", b"").is_ok());
+}
+
+#[test]
+fn legacy_trait_objects_and_borrowed_views_adapt() {
+    let record = SeqRecord::fastq(b"r", b"A", b"!").expect("test record should be valid");
+    let legacy: &dyn SeqRecordLike = &record;
+    let view: SeqRecordView<'_> = legacy.into();
+    assert_eq!(
+        view.ensure_validated()
+            .expect("test record should be valid")
+            .quality(),
+        b"!"
+    );
+    let typed = record.as_view();
+    let borrowed: SeqRecordView<'_> = (&typed).into();
+    assert_eq!(borrowed.quality(), b"!");
+}

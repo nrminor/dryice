@@ -418,7 +418,7 @@ describe("Writer and Reader with record keys", () => {
     expect(record!.key).toEqual(key!);
     expect(Buffer.from(record!.name!).length).toBe(0);
     expect(Buffer.from(record!.sequence!).length).toBe(0);
-    expect(Buffer.from(record!.quality!).length).toBe(0);
+    expect(record!.quality).toBeUndefined();
   });
 
   test("prefix kmers with sequences preset keeps sequence and key", () => {
@@ -437,7 +437,7 @@ describe("Writer and Reader with record keys", () => {
     expect(record!.key).toEqual(key!);
     expect(Buffer.from(record!.sequence!).toString()).toBe(sequence.toString());
     expect(Buffer.from(record!.name!).length).toBe(0);
-    expect(Buffer.from(record!.quality!).length).toBe(0);
+    expect(record!.quality).toBeUndefined();
   });
 });
 
@@ -569,4 +569,74 @@ describe("Block compression", () => {
     reset.writeRecord(Buffer.from("name"), sequence, quality);
     expect(reset.finish().readUInt16LE(4)).toBe(1);
   });
+});
+
+test('quality absence and validation are independent', () => {
+  const name = Buffer.from('contig');
+  const seq = Buffer.from('ACGT');
+  const writer = new WriterBuilder().omitQuality().build();
+  writer.writeRecord(name, seq, null);
+  writer.writeRecord(name, seq, Buffer.from('!'));
+  const records = new ReaderBuilder().omitQuality().build(writer.finish()).records();
+  expect(records.map(r => [r.name.toString(), r.sequence.toString(), r.quality])).toEqual([
+    ['contig', 'ACGT', undefined], ['contig', 'ACGT', undefined],
+  ]);
+  const checked = new WriterBuilder().validateRecords(true).build();
+  expect(() => checked.writeRecord(name, seq, Buffer.from('!'))).toThrow();
+  const unchecked = new WriterBuilder().build();
+  unchecked.writeRecord(name, seq, Buffer.from('!'));
+  expect(() => unchecked.writeRecord(name, seq, null)).toThrow();
+});
+
+test('empty quality is present, including on unchecked malformed rows', () => {
+  const writer = new WriterBuilder().build();
+  writer.writeRecord(Buffer.from('read'), Buffer.from('AC'), Buffer.alloc(0));
+  const record = Reader.open(writer.finish()).nextRecord()!;
+  expect(record.quality).toEqual(Buffer.alloc(0));
+  expect(record.sequence.toString()).toBe('AC');
+});
+
+test('sequence-only keyed compressed temporary files and projections', () => {
+  withTempFile(tmp => {
+    const key = Buffer.from('12345678');
+    const writer = new WriterBuilder().omitQuality().bytes8Key().compression('zstd').buildTemp(tmp);
+    writer.writeRecordWithKey(Buffer.from('contig'), Buffer.from('ACGT'), null, key);
+    writer.finish();
+    const record = new ReaderBuilder().omitQuality().bytes8Key().buildTemp(tmp).nextRecord()!;
+    expect(record.name.toString()).toBe('contig');
+    expect(record.sequence.toString()).toBe('ACGT');
+    expect(record.quality).toBeUndefined();
+    expect(record.key).toEqual(key);
+    const projected = new ReaderBuilder().omitQuality().bytes8Key().select('sequence', 'key').buildTemp(tmp).nextRecord()!;
+    expect(projected.sequence.toString()).toBe('ACGT');
+    expect(projected.key).toEqual(key);
+    expect(projected).not.toHaveProperty('quality');
+    expect(projected).not.toHaveProperty('name');
+  });
+});
+
+test('sequence-only name and sequence projections remain selectable', () => {
+  const writer = new WriterBuilder().omitQuality().build();
+  writer.writeRecord(Buffer.from('contig'), Buffer.from('ACGT'), null);
+  const data = writer.finish();
+  expect(new ReaderBuilder().omitQuality().select('name').build(data).nextRecord()!.name.toString()).toBe('contig');
+  expect(new ReaderBuilder().omitQuality().select('sequence').build(data).nextRecord()!.sequence.toString()).toBe('ACGT');
+  expect(() => new ReaderBuilder().omitQuality().select('quality').build(data)).toThrow();
+});
+
+test('checked reads validate full rows and reject partial selections', () => {
+  const writer = new WriterBuilder().build();
+  writer.writeRecord(Buffer.from('bad'), Buffer.from('ACGT'), Buffer.from('!'));
+  const data = writer.finish();
+  expect(new ReaderBuilder().build(data).nextRecord()!.quality.toString()).toBe('!');
+  expect(() => new ReaderBuilder().validateRecords(true).build(data).nextRecord()).toThrow();
+  expect(() => new ReaderBuilder().validateRecords(true).select('name').build(data)).toThrow();
+  const contigs = new WriterBuilder().omitQuality().build();
+  contigs.writeRecord(Buffer.from('empty'), Buffer.alloc(0), null);
+  contigs.writeRecord(Buffer.from('valid'), Buffer.from('ACGT'), null);
+  const contigData = contigs.finish();
+  expect(() => new ReaderBuilder().omitQuality().validateRecords(true).build(contigData).nextRecord()).toThrow();
+  const valid = new WriterBuilder().omitQuality().build();
+  valid.writeRecord(Buffer.from('valid'), Buffer.from('ACGT'), null);
+  expect(new ReaderBuilder().omitQuality().validateRecords(true).build(valid.finish()).nextRecord()!.sequence.toString()).toBe('ACGT');
 });

@@ -18,29 +18,11 @@ use dryice::{
 };
 use dryice::{
     Bytes8Key, DryIceError, DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey,
-    SeqRecordLike, TempDryIceFile,
+    QualityPresence, SeqRecordView, TempDryIceFile, ValidationState,
 };
 
 fn to_napi_err(e: DryIceError) -> napi::Error {
     napi::Error::from_reason(e.to_string())
-}
-
-struct SliceRecord<'a> {
-    name: &'a [u8],
-    sequence: &'a [u8],
-    quality: &'a [u8],
-}
-
-impl SeqRecordLike for SliceRecord<'_> {
-    fn name(&self) -> &[u8] {
-        self.name
-    }
-    fn sequence(&self) -> &[u8] {
-        self.sequence
-    }
-    fn quality(&self) -> &[u8] {
-        self.quality
-    }
 }
 
 type BufferReader = Cursor<Vec<u8>>;
@@ -48,6 +30,8 @@ type BufferReader = Cursor<Vec<u8>>;
 macro_rules! dispatch_all_writers {
     ($self:expr, $method:ident ( $($arg:expr),* )) => {
         match $self {
+            WriterInner::RawNoQuality(w) => w.$method($($arg),*).map_err(to_napi_err),
+            WriterInner::RawNoQualityB8(w) => w.$method($($arg),*).map_err(to_napi_err),
             WriterInner::RawRawRaw(w) => w.$method($($arg),*).map_err(to_napi_err),
             WriterInner::TwoBitRawRaw(w) => w.$method($($arg),*).map_err(to_napi_err),
             WriterInner::TwoBitBinnedSplit(w) => w.$method($($arg),*).map_err(to_napi_err),
@@ -64,6 +48,8 @@ macro_rules! dispatch_all_writers {
 macro_rules! dispatch_all_readers {
     ($self:expr, $method:ident ( $($arg:expr),* )) => {
         match $self {
+            ReaderInner::RawNoQuality(r) => r.$method($($arg),*),
+            ReaderInner::RawNoQualityB8(r) => r.$method($($arg),*),
             ReaderInner::RawRawRaw(r) => r.$method($($arg),*),
             ReaderInner::TwoBitRawRaw(r) => r.$method($($arg),*),
             ReaderInner::TwoBitBinnedSplit(r) => r.$method($($arg),*),
@@ -78,6 +64,8 @@ macro_rules! dispatch_all_readers {
 }
 
 enum WriterInner<W> {
+    RawNoQuality(RustWriter<W, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, NoRecordKey>),
+    RawNoQualityB8(RustWriter<W, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, Bytes8Key>),
     RawRawRaw(RustWriter<W, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitRawRaw(RustWriter<W, TwoBitExactCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitBinnedSplit(
@@ -100,13 +88,18 @@ enum WriterInner<W> {
 }
 
 impl<W: Write> WriterInner<W> {
-    fn write_record(&mut self, record: &SliceRecord<'_>) -> Result<()> {
+    fn write_record<'a, P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: SeqRecordView<'a, P, V>,
+    ) -> Result<()> {
         match self {
+            Self::RawNoQuality(w) => w.write_record(record).map_err(to_napi_err),
             Self::RawRawRaw(w) => w.write_record(record).map_err(to_napi_err),
             Self::TwoBitRawRaw(w) => w.write_record(record).map_err(to_napi_err),
             Self::TwoBitBinnedSplit(w) => w.write_record(record).map_err(to_napi_err),
             Self::LossyBinnedSplit(w) => w.write_record(record).map_err(to_napi_err),
-            Self::RawRawRawB8(_)
+            Self::RawNoQualityB8(_)
+            | Self::RawRawRawB8(_)
             | Self::RawOmitOmitB8(_)
             | Self::RawSeqOnlyB8(_)
             | Self::RawNameOnlyB8(_)
@@ -116,8 +109,19 @@ impl<W: Write> WriterInner<W> {
         }
     }
 
-    fn write_record_with_key(&mut self, record: &SliceRecord<'_>, key: &[u8]) -> Result<()> {
+    fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: SeqRecordView<'a, P, V>,
+        key: &[u8],
+    ) -> Result<()> {
         match self {
+            Self::RawNoQualityB8(w) => {
+                let k = Bytes8Key(
+                    key.try_into()
+                        .map_err(|_| napi::Error::from_reason("key must be exactly 8 bytes"))?,
+                );
+                w.write_record_with_key(record, &k).map_err(to_napi_err)
+            },
             Self::RawRawRawB8(w) => {
                 let k = Bytes8Key(
                     key.try_into()
@@ -165,6 +169,8 @@ impl<W: Write> WriterInner<W> {
 }
 
 enum ReaderInner<R> {
+    RawNoQuality(RustReader<R, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, NoRecordKey>),
+    RawNoQualityB8(RustReader<R, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, Bytes8Key>),
     RawRawRaw(RustReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitRawRaw(RustReader<R, TwoBitExactCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitBinnedSplit(
@@ -191,6 +197,22 @@ impl<R: Read> ReaderInner<R> {
         dispatch_all_readers!(self, next_record()).map_err(to_napi_err)
     }
 
+    fn validate_current(&mut self) -> Result<()> {
+        match self {
+            Self::RawNoQuality(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawNoQualityB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawRawRaw(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::TwoBitRawRaw(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::TwoBitBinnedSplit(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::LossyBinnedSplit(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawRawRawB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawOmitOmitB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawSeqOnlyB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::RawNameOnlyB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+            Self::TwoBitBinnedSplitB8(r) => r.checked_view().map(|_| ()).map_err(to_napi_err),
+        }
+    }
+
     fn name(&self) -> &[u8] {
         dispatch_all_readers!(self, name())
     }
@@ -199,12 +221,24 @@ impl<R: Read> ReaderInner<R> {
         dispatch_all_readers!(self, sequence())
     }
 
-    fn quality(&self) -> &[u8] {
-        dispatch_all_readers!(self, quality())
+    fn quality(&self) -> Option<&[u8]> {
+        match self {
+            Self::RawRawRaw(r) => Some(r.quality()),
+            Self::TwoBitRawRaw(r) => Some(r.quality()),
+            Self::TwoBitBinnedSplit(r) => Some(r.quality()),
+            Self::LossyBinnedSplit(r) => Some(r.quality()),
+            Self::RawRawRawB8(r) => Some(r.quality()),
+            Self::TwoBitBinnedSplitB8(r) => Some(r.quality()),
+            _ => None,
+        }
     }
 
     fn record_key(&self) -> Result<Option<Vec<u8>>> {
         match self {
+            Self::RawNoQualityB8(r) => {
+                let k = r.record_key().map_err(to_napi_err)?;
+                Ok(Some(k.0.to_vec()))
+            },
             Self::RawRawRawB8(r) => {
                 let k = r.record_key().map_err(to_napi_err)?;
                 Ok(Some(k.0.to_vec()))
@@ -271,6 +305,8 @@ enum KeyKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CodecProfile {
     Raw,
+    RawNoQuality,
+    RawNoQualityBytes8,
     TwoBitExactRaw,
     TwoBitExactBinnedSplit,
     TwoBitLossyBinnedSplit,
@@ -338,6 +374,15 @@ fn normalize_profile(
     key: KeyKind,
 ) -> Result<CodecProfile> {
     match (sequence, quality, name, key) {
+        (SequenceCodecKind::Raw, QualityCodecKind::Omitted, NameCodecKind::Raw, KeyKind::None) => {
+            Ok(CodecProfile::RawNoQuality)
+        },
+        (
+            SequenceCodecKind::Raw,
+            QualityCodecKind::Omitted,
+            NameCodecKind::Raw,
+            KeyKind::Bytes8,
+        ) => Ok(CodecProfile::RawNoQualityBytes8),
         (SequenceCodecKind::Raw, QualityCodecKind::Raw, NameCodecKind::Raw, KeyKind::None) => {
             Ok(CodecProfile::Raw)
         },
@@ -414,6 +459,46 @@ impl ReaderRequest {
 }
 
 enum SelectedReaderInner<R> {
+    RawNoQualityName(
+        RustSelectedReader<
+            R,
+            RawAsciiCodec,
+            OmittedQualityCodec,
+            RawNameCodec,
+            NoRecordKey,
+            SelectName,
+        >,
+    ),
+    RawNoQualitySequence(
+        RustSelectedReader<
+            R,
+            RawAsciiCodec,
+            OmittedQualityCodec,
+            RawNameCodec,
+            NoRecordKey,
+            SelectSequence,
+        >,
+    ),
+    RawNoQualityB8Key(
+        RustSelectedReader<
+            R,
+            RawAsciiCodec,
+            OmittedQualityCodec,
+            RawNameCodec,
+            Bytes8Key,
+            SelectKey,
+        >,
+    ),
+    RawNoQualityB8SequenceKey(
+        RustSelectedReader<
+            R,
+            RawAsciiCodec,
+            OmittedQualityCodec,
+            RawNameCodec,
+            Bytes8Key,
+            SelectSequenceKey,
+        >,
+    ),
     RawRawRawName(
         RustSelectedReader<
             R,
@@ -588,11 +673,11 @@ pub struct Record {
 }
 
 impl Record {
-    fn full(name: &[u8], sequence: &[u8], quality: &[u8], key: Option<Vec<u8>>) -> Self {
+    fn full(name: &[u8], sequence: &[u8], quality: Option<&[u8]>, key: Option<Vec<u8>>) -> Self {
         Self {
             name: Some(Buffer::from(name)),
             sequence: Some(Buffer::from(sequence)),
-            quality: Some(Buffer::from(quality)),
+            quality: quality.map(Buffer::from),
             key: key.map(Buffer::from),
         }
     }
@@ -687,7 +772,7 @@ fn next_quality_record<R, S, Q, N, K>(
 where
     R: Read,
     S: dryice::SequenceCodec,
-    Q: dryice::QualityCodec,
+    Q: dryice::QualityCodec<Retention = dryice::WithQuality>,
     N: dryice::NameCodec,
 {
     Ok(reader
@@ -736,10 +821,12 @@ where
 impl<R: Read> SelectedReaderInner<R> {
     fn next_record(&mut self) -> Result<Option<Record>> {
         dispatch_selected_readers!(self, {
+            RawNoQualityName => next_name_record,
             RawRawRawName => next_name_record,
             TwoBitRawRawName => next_name_record,
             TwoBitBinnedSplitName => next_name_record,
             LossyBinnedSplitName => next_name_record,
+            RawNoQualitySequence => next_sequence_record,
             RawRawRawSequence => next_sequence_record,
             TwoBitRawRawSequence => next_sequence_record,
             TwoBitBinnedSplitSequence => next_sequence_record,
@@ -748,26 +835,43 @@ impl<R: Read> SelectedReaderInner<R> {
             TwoBitRawRawQuality => next_quality_record,
             TwoBitBinnedSplitQuality => next_quality_record,
             LossyBinnedSplitQuality => next_quality_record,
+            RawNoQualityB8Key => next_key_record,
             RawRawRawB8Key => next_key_record,
             TwoBitBinnedSplitB8Key => next_key_record,
+            RawNoQualityB8SequenceKey => next_sequence_key_record,
             RawRawRawB8SequenceKey => next_sequence_key_record,
             TwoBitBinnedSplitB8SequenceKey => next_sequence_key_record,
         })
     }
 }
 
-fn build_writer_inner<W: Write>(
-    inner: W,
-    seq: &str,
-    qual: &str,
-    name: &str,
-    key: &str,
-    block_records: u32,
-    compression: Compression,
-) -> Result<WriterInner<W>> {
-    let n = block_records as usize;
-    let builder = RustWriter::builder().compression(compression);
+fn build_writer_inner<W: Write>(inner: W, options: &WriterBuilder) -> Result<WriterInner<W>> {
+    let seq = options.sequence_codec.as_str();
+    let qual = options.quality_codec.as_str();
+    let name = options.name_codec.as_str();
+    let key = options.record_key.as_str();
+    let n = options.target_block_records as usize;
+    let builder = RustWriter::builder()
+        .compression(options.compression)
+        .validate_records(options.validate_records);
     match (seq, qual, name, key) {
+        ("raw", "omitted", "raw", "none") => Ok(WriterInner::RawNoQuality(
+            builder
+                .inner(inner)
+                .omit_quality()
+                .target_block_records(n)
+                .build()
+                .map_err(to_napi_err)?,
+        )),
+        ("raw", "omitted", "raw", "bytes8") => Ok(WriterInner::RawNoQualityB8(
+            builder
+                .inner(inner)
+                .omit_quality()
+                .bytes8_key()
+                .target_block_records(n)
+                .build()
+                .map_err(to_napi_err)?,
+        )),
         ("raw", "raw", "raw", "none") => Ok(WriterInner::RawRawRaw(
             builder
                 .inner(inner)
@@ -861,6 +965,21 @@ fn build_writer_inner<W: Write>(
 
 fn build_full_reader<R: Read>(reader: R, profile: CodecProfile) -> Result<ReaderInner<R>> {
     match profile {
+        CodecProfile::RawNoQuality => Ok(ReaderInner::RawNoQuality(
+            RustReader::builder()
+                .inner(reader)
+                .omit_quality()
+                .build()
+                .map_err(to_napi_err)?,
+        )),
+        CodecProfile::RawNoQualityBytes8 => Ok(ReaderInner::RawNoQualityB8(
+            RustReader::builder()
+                .inner(reader)
+                .omit_quality()
+                .bytes8_key()
+                .build()
+                .map_err(to_napi_err)?,
+        )),
         CodecProfile::Raw => Ok(ReaderInner::RawRawRaw(
             RustReader::new(reader).map_err(to_napi_err)?,
         )),
@@ -982,6 +1101,48 @@ fn build_selected_reader<R: Read>(
     projection: Projection,
 ) -> Result<SelectedReaderInner<R>> {
     match (profile, projection) {
+        (CodecProfile::RawNoQuality, Projection::Name) => {
+            Ok(SelectedReaderInner::RawNoQualityName(
+                RustReader::builder()
+                    .inner(reader)
+                    .omit_quality()
+                    .select(SelectName)
+                    .build()
+                    .map_err(to_napi_err)?,
+            ))
+        },
+        (CodecProfile::RawNoQuality, Projection::Sequence) => {
+            Ok(SelectedReaderInner::RawNoQualitySequence(
+                RustReader::builder()
+                    .inner(reader)
+                    .omit_quality()
+                    .select(SelectSequence)
+                    .build()
+                    .map_err(to_napi_err)?,
+            ))
+        },
+        (CodecProfile::RawNoQualityBytes8, Projection::Key) => {
+            Ok(SelectedReaderInner::RawNoQualityB8Key(
+                RustReader::builder()
+                    .inner(reader)
+                    .omit_quality()
+                    .bytes8_key()
+                    .select(SelectKey)
+                    .build()
+                    .map_err(to_napi_err)?,
+            ))
+        },
+        (CodecProfile::RawNoQualityBytes8, Projection::SequenceKey) => {
+            Ok(SelectedReaderInner::RawNoQualityB8SequenceKey(
+                RustReader::builder()
+                    .inner(reader)
+                    .omit_quality()
+                    .bytes8_key()
+                    .select(SelectSequenceKey)
+                    .build()
+                    .map_err(to_napi_err)?,
+            ))
+        },
         (CodecProfile::Raw, Projection::Name) => Ok(SelectedReaderInner::RawRawRawName(
             RustReader::builder()
                 .inner(reader)
@@ -1214,6 +1375,7 @@ pub struct WriterBuilder {
     record_key: String,
     target_block_records: u32,
     compression: Compression,
+    validate_records: bool,
 }
 
 impl Default for WriterBuilder {
@@ -1233,6 +1395,7 @@ impl WriterBuilder {
             record_key: "none".to_string(),
             target_block_records: 8192,
             compression: Compression::None,
+            validate_records: false,
         }
     }
 
@@ -1251,6 +1414,18 @@ impl WriterBuilder {
     #[napi]
     pub fn binned_quality(&mut self) -> &Self {
         self.quality_codec = "binned".to_string();
+        self
+    }
+
+    #[napi]
+    pub fn omit_quality(&mut self) -> &Self {
+        self.quality_codec = "omitted".to_string();
+        self
+    }
+
+    #[napi]
+    pub fn validate_records(&mut self, validate: bool) -> &Self {
+        self.validate_records = validate;
         self
     }
 
@@ -1348,15 +1523,7 @@ impl WriterBuilder {
 
     #[napi]
     pub fn build(&self) -> Result<Writer> {
-        let inner = build_writer_inner(
-            Vec::new(),
-            &self.sequence_codec,
-            &self.quality_codec,
-            &self.name_codec,
-            &self.record_key,
-            self.target_block_records,
-            self.compression,
-        )?;
+        let inner = build_writer_inner(Vec::new(), self)?;
         Ok(Writer { inner: Some(inner) })
     }
 
@@ -1369,15 +1536,7 @@ impl WriterBuilder {
         file.seek(SeekFrom::Start(0))
             .map_err(DryIceError::from)
             .map_err(to_napi_err)?;
-        let inner = build_writer_inner(
-            file,
-            &self.sequence_codec,
-            &self.quality_codec,
-            &self.name_codec,
-            &self.record_key,
-            self.target_block_records,
-            self.compression,
-        )?;
+        let inner = build_writer_inner(file, self)?;
         Ok(TempWriter { inner: Some(inner) })
     }
 }
@@ -1390,16 +1549,22 @@ pub struct Writer {
 #[napi]
 impl Writer {
     #[napi]
-    pub fn write_record(&mut self, name: Buffer, sequence: Buffer, quality: Buffer) -> Result<()> {
-        let record = SliceRecord {
-            name: &name,
-            sequence: &sequence,
-            quality: &quality,
-        };
-        self.inner
+    pub fn write_record(
+        &mut self,
+        name: Buffer,
+        sequence: Buffer,
+        quality: Option<Buffer>,
+    ) -> Result<()> {
+        let inner = self
+            .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?
-            .write_record(&record)
+            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+        match quality.as_deref() {
+            Some(quality) => {
+                inner.write_record(SeqRecordView::from_slices(&name, &sequence, quality))
+            },
+            None => inner.write_record(SeqRecordView::from_sequence(&name, &sequence)),
+        }
     }
 
     #[napi]
@@ -1407,18 +1572,20 @@ impl Writer {
         &mut self,
         name: Buffer,
         sequence: Buffer,
-        quality: Buffer,
+        quality: Option<Buffer>,
         key: Buffer,
     ) -> Result<()> {
-        let record = SliceRecord {
-            name: &name,
-            sequence: &sequence,
-            quality: &quality,
-        };
-        self.inner
+        let inner = self
+            .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?
-            .write_record_with_key(&record, &key)
+            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+        match quality.as_deref() {
+            Some(quality) => inner
+                .write_record_with_key(SeqRecordView::from_slices(&name, &sequence, quality), &key),
+            None => {
+                inner.write_record_with_key(SeqRecordView::from_sequence(&name, &sequence), &key)
+            },
+        }
     }
 
     #[napi]
@@ -1440,16 +1607,22 @@ pub struct TempWriter {
 #[napi]
 impl TempWriter {
     #[napi]
-    pub fn write_record(&mut self, name: Buffer, sequence: Buffer, quality: Buffer) -> Result<()> {
-        let record = SliceRecord {
-            name: &name,
-            sequence: &sequence,
-            quality: &quality,
-        };
-        self.inner
+    pub fn write_record(
+        &mut self,
+        name: Buffer,
+        sequence: Buffer,
+        quality: Option<Buffer>,
+    ) -> Result<()> {
+        let inner = self
+            .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?
-            .write_record(&record)
+            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+        match quality.as_deref() {
+            Some(quality) => {
+                inner.write_record(SeqRecordView::from_slices(&name, &sequence, quality))
+            },
+            None => inner.write_record(SeqRecordView::from_sequence(&name, &sequence)),
+        }
     }
 
     #[napi]
@@ -1457,18 +1630,20 @@ impl TempWriter {
         &mut self,
         name: Buffer,
         sequence: Buffer,
-        quality: Buffer,
+        quality: Option<Buffer>,
         key: Buffer,
     ) -> Result<()> {
-        let record = SliceRecord {
-            name: &name,
-            sequence: &sequence,
-            quality: &quality,
-        };
-        self.inner
+        let inner = self
+            .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?
-            .write_record_with_key(&record, &key)
+            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+        match quality.as_deref() {
+            Some(quality) => inner
+                .write_record_with_key(SeqRecordView::from_slices(&name, &sequence, quality), &key),
+            None => {
+                inner.write_record_with_key(SeqRecordView::from_sequence(&name, &sequence), &key)
+            },
+        }
     }
 
     #[napi]
@@ -1488,6 +1663,7 @@ pub struct ReaderBuilder {
     name_codec: String,
     record_key: String,
     selected_fields: Vec<String>,
+    validate_records: bool,
 }
 
 impl Default for ReaderBuilder {
@@ -1506,6 +1682,7 @@ impl ReaderBuilder {
             name_codec: "raw".to_string(),
             record_key: "none".to_string(),
             selected_fields: Vec::new(),
+            validate_records: false,
         }
     }
 
@@ -1524,6 +1701,18 @@ impl ReaderBuilder {
     #[napi]
     pub fn binned_quality(&mut self) -> &Self {
         self.quality_codec = "binned".to_string();
+        self
+    }
+
+    #[napi]
+    pub fn omit_quality(&mut self) -> &Self {
+        self.quality_codec = "omitted".to_string();
+        self
+    }
+
+    #[napi]
+    pub fn validate_records(&mut self, validate: bool) -> &Self {
+        self.validate_records = validate;
         self
     }
 
@@ -1610,6 +1799,11 @@ impl ReaderBuilder {
             &self.selected_fields,
         )?;
 
+        if self.validate_records && request.projection != Projection::All {
+            return Err(napi::Error::from_reason(
+                "validateRecords requires a full-row reader",
+            ));
+        }
         let reader = Cursor::new(data.to_vec());
         let inner = match request.projection {
             Projection::All => ReaderKindInner::Full(build_full_reader(reader, request.profile)?),
@@ -1621,6 +1815,7 @@ impl ReaderBuilder {
         };
         Ok(Reader {
             inner: ReaderKind::Buffer(inner),
+            validate_records: self.validate_records,
         })
     }
 
@@ -1634,6 +1829,11 @@ impl ReaderBuilder {
             &self.selected_fields,
         )?;
 
+        if self.validate_records && request.projection != Projection::All {
+            return Err(napi::Error::from_reason(
+                "validateRecords requires a full-row reader",
+            ));
+        }
         let mut file = temp_file.open_file()?;
         file.seek(SeekFrom::Start(0))
             .map_err(DryIceError::from)
@@ -1646,6 +1846,7 @@ impl ReaderBuilder {
         };
         Ok(Reader {
             inner: ReaderKind::File(inner),
+            validate_records: self.validate_records,
         })
     }
 }
@@ -1653,6 +1854,7 @@ impl ReaderBuilder {
 #[napi]
 pub struct Reader {
     inner: ReaderKind,
+    validate_records: bool,
 }
 
 #[napi]
@@ -1665,14 +1867,15 @@ impl Reader {
         )?);
         Ok(Reader {
             inner: ReaderKind::Buffer(inner),
+            validate_records: false,
         })
     }
 
     #[napi]
     pub fn next_record(&mut self) -> Result<Option<Record>> {
         match &mut self.inner {
-            ReaderKind::Buffer(inner) => next_reader_record(inner),
-            ReaderKind::File(inner) => next_reader_record(inner),
+            ReaderKind::Buffer(inner) => next_reader_record(inner, self.validate_records),
+            ReaderKind::File(inner) => next_reader_record(inner, self.validate_records),
         }
     }
 
@@ -1686,7 +1889,10 @@ impl Reader {
     }
 }
 
-fn next_reader_record<R: Read>(inner: &mut ReaderKindInner<R>) -> Result<Option<Record>> {
+fn next_reader_record<R: Read>(
+    inner: &mut ReaderKindInner<R>,
+    validate_records: bool,
+) -> Result<Option<Record>> {
     match inner {
         ReaderKindInner::Full(inner) => {
             let has_record = inner.next_record()?;
@@ -1694,6 +1900,9 @@ fn next_reader_record<R: Read>(inner: &mut ReaderKindInner<R>) -> Result<Option<
                 return Ok(None);
             }
 
+            if validate_records {
+                inner.validate_current()?;
+            }
             let name = inner.name();
             let sequence = inner.sequence();
             let quality = inner.quality();

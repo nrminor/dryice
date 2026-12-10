@@ -527,7 +527,7 @@ fn compressed_two_bit_exact_preserves_iupac_with_omitted_names_and_qualities() {
         assert!(reader.next_record().expect("decode packed record"));
         assert_eq!(reader.sequence(), record.sequence());
         assert_eq!(reader.name(), b"");
-        assert_eq!(reader.quality(), b"");
+        let _: dryice::SeqRecord<dryice::WithoutQuality> = reader.view().to_owned();
     }
     assert!(!reader.next_record().expect("clean EOF"));
 }

@@ -4,8 +4,7 @@ use std::io::Read;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use dryice::{
-    BinnedQualityCodec, DryIceReader, DryIceWriter, SeqRecordLike, SplitNameCodec,
-    TwoBitExactCodec,
+    BinnedQualityCodec, DryIceReader, DryIceWriter, SplitNameCodec, TwoBitExactCodec,
     fields::{Key, Name, Quality, Sequence},
 };
 use dryice_benchmarks::{

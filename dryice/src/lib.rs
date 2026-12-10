@@ -51,6 +51,55 @@
 //!
 //! Uncompressed writers preserve v1 output; readers support both versions.
 //!
+//! # Sequence-only records and validation
+//!
+//! Quality presence and structural validity are independent:
+//! `SeqRecord<WithQuality, Unchecked>` (the default),
+//! `SeqRecord<WithoutQuality, Unchecked>`, and their [`Checked`] counterparts.
+//! Checked records require a nonempty sequence and, when present, matching
+//! quality length. These checks do not inspect nucleotide alphabets or Phred ranges.
+//!
+//! ```
+//! use dryice::{Checked, DryIceReader, DryIceWriter, SeqRecord, WithoutQuality};
+//!
+//! # fn example() -> Result<(), dryice::DryIceError> {
+//! let contig = SeqRecord::fasta(b"contig", b"ACGT")?;
+//! let read = SeqRecord::fastq(b"read", b"ACGT", b"!!!!")?;
+//! let mut writer = DryIceWriter::builder()
+//!     .inner(Vec::new())
+//!     .omit_quality()
+//!     .validate_records(true)
+//!     .build()?;
+//! writer.write_record(&contig)?;
+//! writer.write_record(read.as_view())?; // Explicitly discard quality.
+//! let bytes = writer.finish()?;
+//!
+//! let mut reader = DryIceReader::builder().inner(bytes.as_slice()).omit_quality().build()?;
+//! while reader.next_record()? {
+//!     let record: SeqRecord<WithoutQuality, Checked> = reader.checked_view()?.to_owned();
+//!     assert_eq!(record.sequence(), b"ACGT");
+//!     // No quality accessor exists, even after record.into_unchecked().
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`SeqRecord::new`] and [`SeqRecord::from_slices`] retain their `Result`
+//! signatures but do not validate lengths. [`SeqRecord::from_sequence`] represents
+//! unchecked absence. Writers default to unchecked admission; use
+//! `.validate_records(true)` to check before projection. Codec preconditions and
+//! wire safety always apply. A retaining writer rejects absent quality before
+//! append, regardless of validation policy.
+//!
+//! Borrowing and owned conversion preserve evidence for unchanged fields. Default
+//! read-back is unchecked; `checked_view()` establishes missing guarantees once
+//! for the current decoded row. Reopened files do not authenticate prior validation.
+//! Text FASTA/FASTQ parsing and exporting remain outside this crate.
+//!
+//! Custom [`QualityCodec`] implementations must declare `type Retention = WithQuality`
+//! unless they use the reserved omitted-quality representation. This declaration
+//! describes storage shape, not proof of record validity.
+//!
 //! # Writing records (default codecs)
 //!
 //! ```
@@ -405,5 +454,8 @@ pub type DefaultPrefixKmer64 = PrefixKmer64<31>;
 pub type DefaultMinimizer64 = Minimizer64<31, 15>;
 #[cfg(feature = "mmap")]
 pub use mmap_io::MmapDryIceReader;
-pub use record::{EMPTY_RECORD, EmptyRecord, SeqRecord, SeqRecordExt, SeqRecordLike};
+pub use record::{
+    Checked, EMPTY_RECORD, EmptyRecord, QualityPresence, SeqRecord, SeqRecordExt, SeqRecordLike,
+    SeqRecordView, Unchecked, ValidationState, WithQuality, WithoutQuality, validated,
+};
 pub use temp::TempDryIceFile;

@@ -23,6 +23,8 @@ pub struct DryIceWriterOptions {
     pub compression: Compression,
     /// Ceiling applied separately to stored and logical block payload bytes.
     pub max_block_bytes: usize,
+    /// Validate record structure before projecting or encoding fields.
+    pub validate_records: bool,
 }
 
 impl Default for DryIceWriterOptions {
@@ -31,6 +33,7 @@ impl Default for DryIceWriterOptions {
             layout: BlockLayoutOptions::default(),
             compression: Compression::None,
             max_block_bytes: DEFAULT_MAX_BLOCK_BYTES,
+            validate_records: false,
         }
     }
 }

@@ -95,9 +95,9 @@ For external sorting, this means the merge phase can compare 8-byte or 16-byte k
 
 The `dryice` Rust library is designed around three core principles: parser independence, trait-based extensibility, and zero-copy reading.
 
-The write-side boundary is the `SeqRecordLike` trait. Any type that can provide borrowed byte slices for name, sequence, and quality fields can be written into a `dryice` file without conversion into a crate-owned type. This means users of `noodles`, `needletail`, or any other Rust sequencing library can implement `SeqRecordLike` for their record types and write them directly.
+Writers consume borrowed `SeqRecordView`s through standard conversions. Existing three-field `SeqRecordLike` adapters still work directly, so users of `noodles`, `needletail`, or other sequencing libraries do not need to allocate a crate-owned record. Sequence-only input uses the same record/view family without a quality field.
 
-The read-side boundary is the `DryIceReader` itself, which implements `SeqRecordLike` for the current record. After calling `next_record()`, the reader's `name()`, `sequence()`, and `quality()` methods return borrowed slices into owned buffers. Identity codecs avoid per-record copies; other codecs may allocate scratch storage while preparing those slices. For users who prefer iterator ergonomics, `into_records()` provides a standard `Iterator` that yields owned `SeqRecord` values.
+After `next_record()`, `reader.view()` borrows the current row with its retained quality presence. Quality-retaining readers also implement `SeqRecordLike`; omitted-quality readers have no quality accessor. Identity codecs avoid per-record copies; other codecs may allocate scratch storage while preparing those slices. The sync reader's `into_records()` iterator yields owned records with the same presence and unchecked validation state.
 
 Sequence, quality, and name encodings are selected via type parameters on the writer and reader, with sensible defaults. The writer builder uses typestate transitions to configure codecs and record keys:
 
@@ -115,6 +115,39 @@ let writer = DryIceWriter::builder()
 All codec and key traits are public, so users can implement their own encodings and key types. The type system ensures that readers and writers always have a real codec implementation behind them, and codec mismatches between writer and reader are caught at block-load time with clear error messages.
 
 An `async` feature flag enables `AsyncDryIceWriter` and `AsyncDryIceReader` types that work with `tokio::io::AsyncRead` / `AsyncWrite`. Block building and codec encoding remain synchronous; only the I/O operations are async. The same builder produces sync or async writers via `build()` or `build_async()`.
+
+### Sequence-only records and checked admission
+
+Quality presence and validation are independent: `SeqRecord<WithQuality, Unchecked>` is the default; `WithoutQuality` changes field access, while `Checked` establishes nonempty sequence and matching quality length when qualities exist. Alphabet and Phred validation are not included.
+
+```rust
+use dryice::{DryIceReader, DryIceWriter, SeqRecord};
+
+let contig = SeqRecord::fasta(b"contig", b"ACGT")?; // WithoutQuality, Checked
+let read = SeqRecord::fastq(b"read", b"ACGT", b"!!!!")?; // WithQuality, Checked
+let mut writer = DryIceWriter::builder()
+    .inner(Vec::new())
+    .omit_quality()
+    .validate_records(true)
+    .build()?;
+writer.write_record(&contig)?;
+writer.write_record(&read)?; // Explicitly projects into the same stored shape.
+let bytes = writer.finish()?;
+
+let mut reader = DryIceReader::builder()
+    .inner(bytes.as_slice())
+    .omit_quality()
+    .build()?;
+while reader.next_record()? {
+    let view = reader.checked_view()?;
+    let owned = view.to_owned(); // Preserves both axes; no revalidation.
+    assert_eq!(owned.sequence(), b"ACGT");
+}
+```
+
+For unchecked input, use `SeqRecord::from_slices(name, sequence, quality)?` or `SeqRecord::from_sequence(name, sequence)`. Writers default to unchecked semantic admission; `.validate_records(true)` checks before any fields are discarded. A quality-retaining writer always rejects absent qualities before append. Empty unchecked and key-only records remain supported. Borrowed views accept the same checked and unchecked construction patterns without allocating payloads.
+
+Default `reader.view()` and owned iteration are unchecked. `checked_view()` establishes missing guarantees once per current decoded row. Borrowing, ownership conversion, and writing reuse evidence for unchanged fields; reopening an arbitrary file does not preserve a trusted validation claim. FASTA/FASTQ text parsing and exporting remain the caller's responsibility.
 
 ### Native section compression
 
@@ -286,7 +319,7 @@ See the [examples README](dryice/examples/README.md) for more detailed descripti
 
 ## Language Wrappers
 
-Libraries for Python and Node (TypeScript/JavaScript) are coming soon!
+The [Python](dryice-python/README.md) and [Node](dryice-node/README.md) bindings support omitted qualities and explicit validation. Use `None` in Python or `null`/`undefined` in Node for absent input qualities, with `.omit_quality()` / `.omitQuality()` storage. Absent quality is distinct from a present empty byte buffer. Both writer and reader builders provide `.validate_records(bool)` / `.validateRecords(bool)`; checked reads require full-row selection.
 
 ## Citation
 

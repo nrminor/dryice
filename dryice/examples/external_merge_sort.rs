@@ -14,9 +14,7 @@
 
 use std::{cmp::Ordering, collections::BinaryHeap};
 
-use dryice::{
-    Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike, TempDryIceFile,
-};
+use dryice::{Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord, TempDryIceFile};
 
 /// Compute a simple sort key from a sequence by hashing the first
 /// 8 bytes. In a real application, this would be a minimizer hash,

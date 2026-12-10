@@ -2,7 +2,7 @@
 
 #![cfg(feature = "async")]
 
-use dryice::{AsyncDryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
+use dryice::{AsyncDryIceReader, DryIceWriter, SeqRecord};
 
 #[tokio::test]
 async fn async_write_and_read_default_codecs() {

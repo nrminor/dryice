@@ -15,7 +15,7 @@ use crate::{
     config::DryIceWriterOptions,
     error::DryIceError,
     key::{NoRecordKey, RecordKey},
-    record::SeqRecordLike,
+    record::{EMPTY_RECORD, QualityPresence, SeqRecordView, ValidationState},
 };
 
 use super::format as async_format;
@@ -99,10 +99,18 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     ///
     /// Returns an error if the record fails validation or if an async
     /// I/O error occurs during a block flush.
-    pub async fn write_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
+    pub async fn write_record<'a, P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: impl Into<SeqRecordView<'a, P, V>>,
+    ) -> Result<(), DryIceError> {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
+        let record = record.into();
+        self.block_builder.admit(&record)?;
         self.ensure_header_written().await?;
         let checkpoint = self.block_builder.checkpoint();
-        self.block_builder.push_record(record)?;
+        self.block_builder.push_record(&record)?;
         if self.block_builder.should_flush()
             && let Err(error) = self.flush_block().await
         {
@@ -122,9 +130,22 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
     ///
     /// Returns an error if the record fails validation, if the key
     /// cannot be encoded, or if an async I/O error occurs.
-    pub async fn write_record_with_key<R: SeqRecordLike>(
+    pub async fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
         &mut self,
-        record: &R,
+        record: impl Into<SeqRecordView<'a, P, V>>,
+        key: &K,
+    ) -> Result<(), DryIceError> {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
+        let record = record.into();
+        self.block_builder.admit(&record)?;
+        self.write_admitted_with_key(&record, key).await
+    }
+
+    async fn write_admitted_with_key<P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: &SeqRecordView<'_, P, V>,
         key: &K,
     ) -> Result<(), DryIceError> {
         self.ensure_header_written().await?;
@@ -137,6 +158,15 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Write a key-only record with empty payload fields.
+    ///
+    /// # Errors
+    /// Returns an error if encoding or I/O fails.
+    pub async fn write_key_only(&mut self, key: &K) -> Result<(), DryIceError> {
+        let record = (&EMPTY_RECORD).into();
+        self.write_admitted_with_key(&record, key).await
     }
 }
 
