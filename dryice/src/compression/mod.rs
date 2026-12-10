@@ -5,6 +5,10 @@ mod lz4;
 #[cfg(feature = "lz4")]
 mod lz4_frame;
 mod section;
+#[cfg(feature = "snappy")]
+mod snappy;
+#[cfg(feature = "snappy")]
+mod snappy_frame;
 #[cfg(feature = "zstd")]
 mod zstd;
 
@@ -14,8 +18,10 @@ use crate::error::DryIceError;
 use lz4::{Lz4DecodeOptions, Lz4Decoder, Lz4EncodeOptions, Lz4Encoder};
 use section::check_limit;
 pub(crate) use section::{ReadSection, SectionBuffers, SectionEncoding, SectionFormat};
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 use section::{SectionDecode, SectionDecoder, SectionEncoder};
+#[cfg(feature = "snappy")]
+use snappy::{SnappyDecodeOptions, SnappyDecoder, SnappyEncodeOptions, SnappyEncoder};
 #[cfg(feature = "zstd")]
 use zstd::{ZstdDecodeOptions, ZstdDecoder, ZstdEncodeOptions, ZstdEncoder};
 
@@ -29,6 +35,8 @@ pub enum Compression {
     Zstd,
     /// LZ4 frame-compressed version 2 output.
     Lz4,
+    /// Framed Snappy-compressed version 2 output.
+    Snappy,
 }
 
 /// Runtime dispatch happens once per section, not once per record.
@@ -40,6 +48,8 @@ enum CompressionBackend {
     Zstd(Box<SectionEncoder<ZstdEncoder>>),
     #[cfg(feature = "lz4")]
     Lz4(Box<SectionEncoder<Lz4Encoder>>),
+    #[cfg(feature = "snappy")]
+    Snappy(Box<SectionEncoder<SnappyEncoder>>),
 }
 
 pub(crate) struct BlockCompression {
@@ -85,6 +95,21 @@ impl BlockCompression {
                     });
                 }
             },
+            Compression::Snappy => {
+                #[cfg(feature = "snappy")]
+                {
+                    CompressionBackend::Snappy(Box::new(SectionEncoder::new(
+                        SnappyEncodeOptions,
+                        max_block_bytes,
+                    )?))
+                }
+                #[cfg(not(feature = "snappy"))]
+                {
+                    return Err(DryIceError::UnsupportedCompression {
+                        format: SectionFormat::Snappy.id(),
+                    });
+                }
+            },
         };
         Ok(Self { backend })
     }
@@ -106,6 +131,8 @@ impl BlockCompression {
             CompressionBackend::Zstd(encoder) => encoder.encode(section),
             #[cfg(feature = "lz4")]
             CompressionBackend::Lz4(encoder) => encoder.encode(section),
+            #[cfg(feature = "snappy")]
+            CompressionBackend::Snappy(encoder) => encoder.encode(section),
         }
     }
 }
@@ -116,6 +143,8 @@ pub(crate) struct BlockDecompression {
     zstd: Option<SectionDecoder<ZstdDecoder>>,
     #[cfg(feature = "lz4")]
     lz4: Option<SectionDecoder<Lz4Decoder>>,
+    #[cfg(feature = "snappy")]
+    snappy: Option<SectionDecoder<SnappyDecoder>>,
 }
 
 impl BlockDecompression {
@@ -126,6 +155,8 @@ impl BlockDecompression {
             zstd: None,
             #[cfg(feature = "lz4")]
             lz4: None,
+            #[cfg(feature = "snappy")]
+            snappy: None,
         }
     }
 
@@ -181,6 +212,25 @@ impl BlockDecompression {
                         .decode(section)
                 }
                 #[cfg(not(feature = "lz4"))]
+                {
+                    Err(DryIceError::UnsupportedCompression {
+                        format: format.id(),
+                    })
+                }
+            },
+            SectionFormat::Snappy => {
+                #[cfg(feature = "snappy")]
+                {
+                    debug_assert_eq!(format, SnappyDecoder::FORMAT);
+                    if self.snappy.is_none() {
+                        self.snappy = Some(SectionDecoder::new(SnappyDecodeOptions, self.limit)?);
+                    }
+                    self.snappy
+                        .as_mut()
+                        .ok_or(DryIceError::OperationFailed)?
+                        .decode(section)
+                }
+                #[cfg(not(feature = "snappy"))]
                 {
                     Err(DryIceError::UnsupportedCompression {
                         format: format.id(),

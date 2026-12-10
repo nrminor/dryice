@@ -10,6 +10,7 @@ pub(crate) enum SectionFormat {
     Raw = 0,
     Zstd = 1,
     Lz4 = 2,
+    Snappy = 3,
 }
 
 impl SectionFormat {
@@ -18,6 +19,7 @@ impl SectionFormat {
             0 => Ok(Self::Raw),
             1 => Ok(Self::Zstd),
             2 => Ok(Self::Lz4),
+            3 => Ok(Self::Snappy),
             _ => Err(DryIceError::UnsupportedCompression { format: id }),
         }
     }
@@ -27,6 +29,7 @@ impl SectionFormat {
             Self::Raw => 0,
             Self::Zstd => 1,
             Self::Lz4 => 2,
+            Self::Snappy => 3,
         }
     }
 }
@@ -47,7 +50,7 @@ impl SectionBuffers {
     pub(crate) fn stored(&self, format: SectionFormat) -> &[u8] {
         match format {
             SectionFormat::Raw => &self.encoded,
-            SectionFormat::Zstd | SectionFormat::Lz4 => &self.compressed,
+            SectionFormat::Zstd | SectionFormat::Lz4 | SectionFormat::Snappy => &self.compressed,
         }
     }
 
@@ -68,7 +71,7 @@ impl ReadSection {
     pub(crate) fn bytes(&self, format: SectionFormat) -> &[u8] {
         match format {
             SectionFormat::Raw => &self.stored,
-            SectionFormat::Zstd | SectionFormat::Lz4 => &self.encoded,
+            SectionFormat::Zstd | SectionFormat::Lz4 | SectionFormat::Snappy => &self.encoded,
         }
     }
 
@@ -89,7 +92,7 @@ pub(super) fn check_limit(actual: usize, limit: usize) -> Result<(), DryIceError
     Ok(())
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 pub(super) trait SectionEncode: Sized {
     type Options;
     type Context;
@@ -104,7 +107,7 @@ pub(super) trait SectionEncode: Sized {
     }
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 pub(super) trait SectionDecode: Sized {
     type Options;
     type Context;
@@ -119,14 +122,14 @@ pub(super) trait SectionDecode: Sized {
     }
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 pub(super) struct SectionEncoder<B: SectionEncode> {
     backend: B,
     limit: usize,
     retired: bool,
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 impl<B: SectionEncode> SectionEncoder<B> {
     pub(super) fn new(options: B::Options, limit: usize) -> Result<Self, DryIceError> {
         Ok(Self {
@@ -165,14 +168,14 @@ impl<B: SectionEncode> SectionEncoder<B> {
     }
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 pub(super) struct SectionDecoder<B: SectionDecode> {
     backend: B,
     limit: usize,
     retired: bool,
 }
 
-#[cfg(any(feature = "zstd", feature = "lz4"))]
+#[cfg(any(feature = "zstd", feature = "lz4", feature = "snappy"))]
 impl<B: SectionDecode> SectionDecoder<B> {
     pub(super) fn new(options: B::Options, limit: usize) -> Result<Self, DryIceError> {
         Ok(Self {

@@ -48,6 +48,8 @@
 !/dryice/src/compression/zstd.rs
 !/dryice/src/compression/lz4.rs
 !/dryice/src/compression/lz4_frame.rs
+!/dryice/src/compression/snappy.rs
+!/dryice/src/compression/snappy_frame.rs
 !/dryice/src/format.rs
 !/dryice/src/io
 !/dryice/src/io.rs
@@ -77,6 +79,7 @@
 !/dryice/tests/temp.rs
 !/dryice/tests/compression.rs
 !/dryice/tests/lz4.rs
+!/dryice/tests/snappy.rs
 !/dryice/tests/format_compatibility.rs
 !/dryice/tests/fixtures
 !/dryice/tests/fixtures/legacy-keyed-v1.dryice

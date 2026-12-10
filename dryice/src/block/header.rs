@@ -91,7 +91,7 @@ impl BlockHeader {
                         SectionFormat::Raw if range.len != encoding.logical_len => {
                             return Err(corrupt());
                         },
-                        SectionFormat::Zstd | SectionFormat::Lz4
+                        SectionFormat::Zstd | SectionFormat::Lz4 | SectionFormat::Snappy
                             if range.len == 0 || encoding.logical_len == 0 =>
                         {
                             return Err(corrupt());

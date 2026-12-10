@@ -2,7 +2,7 @@
 
 use dryice::{Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
 
-#[cfg(any(not(feature = "zstd"), not(feature = "lz4")))]
+#[cfg(any(not(feature = "zstd"), not(feature = "lz4"), not(feature = "snappy")))]
 use dryice::Compression;
 
 // Generated using v0.4.0, raw codecs, and Bytes8Key. Do not regenerate this
@@ -83,7 +83,11 @@ fn raw_v2_sections_can_be_read_without_a_compressor() {
 fn key_only_scan_does_not_validate_or_decode_field_frames() {
     // Structurally valid metadata, intentionally invalid compressed payloads.
     // A key scan does not certify the integrity of unselected fields.
-    for (format, available) in [(1, cfg!(feature = "zstd")), (2, cfg!(feature = "lz4"))] {
+    for (format, available) in [
+        (1, cfg!(feature = "zstd")),
+        (2, cfg!(feature = "lz4")),
+        (3, cfg!(feature = "snappy")),
+    ] {
         let bytes = version_two(format);
         let mut reader = DryIceReader::with_bytes8_key(bytes.as_slice()).expect("open v2");
         assert_eq!(
@@ -121,7 +125,7 @@ fn unknown_representations_are_rejected_even_for_keys() {
     ));
 }
 
-#[cfg(any(not(feature = "zstd"), not(feature = "lz4")))]
+#[cfg(any(not(feature = "zstd"), not(feature = "lz4"), not(feature = "snappy")))]
 #[test]
 fn unavailable_writer_backend_fails_at_construction() {
     let unavailable = [
@@ -129,6 +133,8 @@ fn unavailable_writer_backend_fails_at_construction() {
         (Compression::Zstd, 1),
         #[cfg(not(feature = "lz4"))]
         (Compression::Lz4, 2),
+        #[cfg(not(feature = "snappy"))]
+        (Compression::Snappy, 3),
     ];
     for (compression, format) in unavailable {
         let result = DryIceWriter::builder()
