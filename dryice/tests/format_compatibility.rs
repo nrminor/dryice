@@ -2,7 +2,7 @@
 
 use dryice::{Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
 
-#[cfg(not(feature = "zstd"))]
+#[cfg(any(not(feature = "zstd"), not(feature = "lz4")))]
 use dryice::Compression;
 
 // Generated using v0.4.0, raw codecs, and Bytes8Key. Do not regenerate this
@@ -81,31 +81,34 @@ fn raw_v2_sections_can_be_read_without_a_compressor() {
 
 #[test]
 fn key_only_scan_does_not_validate_or_decode_field_frames() {
-    // Structurally valid metadata, intentionally invalid Zstd payloads.
+    // Structurally valid metadata, intentionally invalid compressed payloads.
     // A key scan does not certify the integrity of unselected fields.
-    let bytes = version_two(1);
-    let mut reader = DryIceReader::with_bytes8_key(bytes.as_slice()).expect("open v2");
-    assert_eq!(
-        reader.next_key().expect("raw key"),
-        Some(Bytes8Key(*b"legacy01"))
-    );
-    assert_eq!(reader.next_key().expect("end"), None);
+    for (format, available) in [(1, cfg!(feature = "zstd")), (2, cfg!(feature = "lz4"))] {
+        let bytes = version_two(format);
+        let mut reader = DryIceReader::with_bytes8_key(bytes.as_slice()).expect("open v2");
+        assert_eq!(
+            reader.next_key().expect("raw key"),
+            Some(Bytes8Key(*b"legacy01"))
+        );
+        assert_eq!(reader.next_key().expect("end"), None);
 
-    let mut reader = DryIceReader::new(bytes.as_slice()).expect("open v2");
-    let error = reader
-        .next_record()
-        .expect_err("selected frame must not pass");
-    #[cfg(feature = "zstd")]
-    assert!(matches!(error, DryIceError::CompressionFailure));
-    #[cfg(not(feature = "zstd"))]
-    assert!(matches!(
-        error,
-        DryIceError::UnsupportedCompression { format: 1 }
-    ));
-    assert!(matches!(
-        reader.next_record(),
-        Err(DryIceError::OperationFailed)
-    ));
+        let mut reader = DryIceReader::new(bytes.as_slice()).expect("open v2");
+        let error = reader
+            .next_record()
+            .expect_err("selected frame must not pass");
+        if available {
+            assert!(matches!(error, DryIceError::CompressionFailure));
+        } else {
+            assert!(matches!(
+                error,
+                DryIceError::UnsupportedCompression { format: id } if id == format
+            ));
+        }
+        assert!(matches!(
+            reader.next_record(),
+            Err(DryIceError::OperationFailed)
+        ));
+    }
 }
 
 #[test]
@@ -118,15 +121,23 @@ fn unknown_representations_are_rejected_even_for_keys() {
     ));
 }
 
-#[cfg(not(feature = "zstd"))]
+#[cfg(any(not(feature = "zstd"), not(feature = "lz4")))]
 #[test]
 fn unavailable_writer_backend_fails_at_construction() {
-    let result = DryIceWriter::builder()
-        .inner(Vec::new())
-        .compression(Compression::Zstd)
-        .build();
-    assert!(matches!(
-        result,
-        Err(DryIceError::UnsupportedCompression { format: 1 })
-    ));
+    let unavailable = [
+        #[cfg(not(feature = "zstd"))]
+        (Compression::Zstd, 1),
+        #[cfg(not(feature = "lz4"))]
+        (Compression::Lz4, 2),
+    ];
+    for (compression, format) in unavailable {
+        let result = DryIceWriter::builder()
+            .inner(Vec::new())
+            .compression(compression)
+            .build();
+        assert!(matches!(
+            result,
+            Err(DryIceError::UnsupportedCompression { format: id }) if id == format
+        ));
+    }
 }

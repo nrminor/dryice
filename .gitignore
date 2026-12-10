@@ -46,6 +46,8 @@
 !/dryice/src/compression/mod.rs
 !/dryice/src/compression/section.rs
 !/dryice/src/compression/zstd.rs
+!/dryice/src/compression/lz4.rs
+!/dryice/src/compression/lz4_frame.rs
 !/dryice/src/format.rs
 !/dryice/src/io
 !/dryice/src/io.rs
@@ -74,6 +76,7 @@
 !/dryice/tests/mmap_round_trip.rs
 !/dryice/tests/temp.rs
 !/dryice/tests/compression.rs
+!/dryice/tests/lz4.rs
 !/dryice/tests/format_compatibility.rs
 !/dryice/tests/fixtures
 !/dryice/tests/fixtures/legacy-keyed-v1.dryice

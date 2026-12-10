@@ -149,14 +149,14 @@ An `async` feature flag enables `AsyncDryIceWriter` and `AsyncDryIceReader` type
 
 ### Native section compression
 
-Enable the `compression` Cargo feature, then opt in to pure-Rust Zstd compression:
+Enable `zstd` (also available as `compression`) or `lz4`, then select the pure-Rust compressor:
 
 ```rust
 use dryice::{Compression, DryIceWriter};
 
 let writer = DryIceWriter::builder()
     .inner(file)
-    .compression(Compression::Zstd)
+    .compression(Compression::Zstd) // or Compression::Lz4
     .target_block_bytes(256 * 1024)
     .build()?;
 ```
