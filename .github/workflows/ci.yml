@@ -35,6 +35,9 @@ jobs:
         with:
           tool: nextest
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
       - name: Run checks
         run: just check
 
