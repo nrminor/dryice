@@ -1,6 +1,6 @@
 {
   "name": "dryice-node",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Node.js/TypeScript bindings for the dryice high-throughput genomic record container",
   "main": "api.js",
   "types": "api.d.ts",
