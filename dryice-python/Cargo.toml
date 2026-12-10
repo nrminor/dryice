@@ -11,7 +11,7 @@ name = "dryice_python"
 crate-type = ["cdylib"]
 
 [dependencies]
-dryice = { path = "../dryice", package = "dryice-bio" }
+dryice = { path = "../dryice", package = "dryice-bio", features = ["zstd", "lz4", "snappy"] }
 pyo3 = { version = "0.27", features = ["abi3-py39"] }
 
 # FFI bindings retain Clippy's default lint groups, without core-only pedantic rules.

@@ -107,6 +107,7 @@
 !/dryice-python/dryice_python.pyi
 !/dryice-python/tests
 !/dryice-python/tests/test_round_trip.py
+!/dryice-python/tests/test_compression.py
 !/dryice-python/examples
 !/dryice-python/examples/biopython_integration.py
 !/dryice-python/uv.lock

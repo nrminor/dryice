@@ -82,6 +82,14 @@ writer = (
 )
 ```
 
+### Compression
+
+```python
+writer = di.WriterBuilder().compression("zstd").build()  # also "lz4", "snappy", or "none"
+```
+
+Readers discover compression automatically. The default is `"none"`.
+
 ### Record keys
 
 ```python
