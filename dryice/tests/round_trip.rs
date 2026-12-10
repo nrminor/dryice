@@ -4,8 +4,7 @@ use dryice::{
     BinnedQualityCodec, BlockLayoutOptions, BlockSizePolicy, Bytes8Key, Bytes16Key, DryIceReader,
     DryIceWriter, DryIceWriterOptions, EMPTY_RECORD, Minimizer64, OmittedNameCodec,
     OmittedQualityCodec, OmittedSequenceCodec, PrefixKmer64, QualityCodec, RawAsciiCodec,
-    RawNameCodec, RawQualityCodec, RecordKey, SeqRecord, SeqRecordExt, SeqRecordLike,
-    SplitNameCodec,
+    RawNameCodec, RawQualityCodec, RecordKey, SeqRecord, SeqRecordLike, SplitNameCodec,
     fields::{Key, Name, Quality, Sequence},
 };
 use proptest::prelude::*;
@@ -655,7 +654,7 @@ fn key_only_round_trip_still_reads_empty_row_fields() {
     assert!(reader.next_record().expect("next_record should succeed"));
     assert_eq!(reader.name(), b"");
     assert_eq!(reader.sequence(), b"");
-    assert_eq!(reader.quality(), b"");
+    let _: dryice::SeqRecord<dryice::WithoutQuality> = reader.view().to_owned();
     assert_eq!(reader.record_key().expect("key should decode"), key);
 }
 
@@ -984,20 +983,20 @@ fn keyed_round_trip_with_custom_key() {
 }
 
 #[test]
-fn seq_record_rejects_mismatched_lengths() {
+fn unchecked_seq_record_accepts_mismatched_lengths() {
     let result = SeqRecord::new(
         b"bad".to_vec(),
         b"ACGT".to_vec(),
         b"!!!".to_vec(), // 3 != 4
     );
     assert!(
-        result.is_err(),
-        "SeqRecord::new should reject mismatched sequence/quality lengths"
+        result.is_ok(),
+        "unchecked construction must not perform semantic validation"
     );
 }
 
 #[test]
-fn writer_rejects_mismatched_record() {
+fn validating_writer_rejects_mismatched_record() {
     struct BadRecord;
     impl SeqRecordLike for BadRecord {
         fn name(&self) -> &[u8] {
@@ -1014,6 +1013,7 @@ fn writer_rejects_mismatched_record() {
     let mut buf = Vec::new();
     let mut writer = DryIceWriter::builder()
         .inner(&mut buf)
+        .validate_records(true)
         .build()
         .expect("writer should build");
     let result = writer.write_record(&BadRecord);

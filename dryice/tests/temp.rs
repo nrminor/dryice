@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use dryice::{DryIceReader, DryIceWriter, SeqRecord, SeqRecordExt, TempDryIceFile};
+use dryice::{DryIceReader, DryIceWriter, SeqRecord, TempDryIceFile};
 
 #[test]
 fn temp_file_round_trips_records_and_cleans_up_explicitly() {

@@ -4,14 +4,14 @@ use crate::{
     block::{
         header::{BlockHeader, ByteRange},
         name::{NameCodec, OmittedNameCodec},
-        quality::{OmittedQualityCodec, QualityCodec},
+        quality::{OmittedQualityCodec, QualityCodec, validate_presence},
         sequence::{OmittedSequenceCodec, SequenceCodec},
     },
     compression::{BlockCompression, SectionBuffers},
     config::{BlockSizePolicy, DryIceWriterOptions},
     error::DryIceError,
     key::RecordKey,
-    record::SeqRecordLike,
+    record::{QualityPresence, SeqRecordView, ValidationState},
 };
 use std::marker::PhantomData;
 
@@ -41,6 +41,7 @@ pub(crate) struct BlockBuilder<S: SequenceCodec, Q: QualityCodec, N: NameCodec> 
 impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
     pub fn new(config: BlockBuilderConfig) -> Result<Self, DryIceError> {
         config.options.validate()?;
+        validate_presence::<Q>()?;
         let compression =
             BlockCompression::new(config.options.compression, config.options.max_block_bytes)?;
         let capacity = match config.options.layout.block_size {
@@ -69,22 +70,37 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
             .saturating_add(self.qualities.encoded.len() as u64)
             .saturating_add(self.keys.as_ref().map_or(0, |v| v.len() as u64))
     }
-    pub fn push_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
+    pub fn admit<P: QualityPresence, V: ValidationState>(
+        &self,
+        record: &SeqRecordView<'_, P, V>,
+    ) -> Result<(), DryIceError> {
+        if Q::Retention::PRESENT && record.quality_option().is_none() {
+            return Err(DryIceError::MissingRequiredField { field: "quality" });
+        }
+        if self.options.validate_records {
+            record.ensure_validated()?;
+        }
+        Ok(())
+    }
+    pub fn push_record<P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: &SeqRecordView<'_, P, V>,
+    ) -> Result<(), DryIceError> {
         debug_assert!(self.keys.is_none());
         self.push(record, |_| {})
     }
-    pub fn push_record_with_key<R: SeqRecordLike, K: RecordKey>(
+    pub fn push_record_with_key<P: QualityPresence, V: ValidationState, K: RecordKey>(
         &mut self,
-        record: &R,
+        record: &SeqRecordView<'_, P, V>,
         key: &K,
     ) -> Result<(), DryIceError> {
         debug_assert_eq!(self.width, K::WIDTH);
         debug_assert_eq!(self.tag, K::TYPE_TAG);
         self.push(record, |bytes| key.encode_into(bytes))
     }
-    fn push<R: SeqRecordLike>(
+    fn push<P: QualityPresence, V: ValidationState>(
         &mut self,
-        record: &R,
+        record: &SeqRecordView<'_, P, V>,
         encode_key: impl FnOnce(&mut [u8]),
     ) -> Result<(), DryIceError> {
         let lengths = (
@@ -97,13 +113,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
         let result = (|| {
             let name = record.name();
             let seq = record.sequence();
-            let qual = record.quality();
-            if seq.len() != qual.len() {
-                return Err(DryIceError::MismatchedSequenceAndQualityLengths {
-                    sequence_len: seq.len(),
-                    quality_len: qual.len(),
-                });
-            }
+            let qual = record.quality_option().unwrap_or_default();
             if S::TYPE_TAG == OmittedSequenceCodec::TYPE_TAG && !seq.is_empty() {
                 return Err(DryIceError::InvalidSequenceInput {
                     message: "omitted sequence requires empty input",

@@ -16,7 +16,7 @@ use crate::{
     error::DryIceError,
     format,
     key::{Bytes8Key, Bytes16Key, Minimizer64, NoRecordKey, PrefixKmer64, RecordKey},
-    record::{EMPTY_RECORD, SeqRecordLike},
+    record::{EMPTY_RECORD, QualityPresence, SeqRecordView, ValidationState},
 };
 
 /// Private marker type used to track a missing writer target in the builder.
@@ -52,6 +52,12 @@ impl DryIceWriterBuilder<MissingInner, RawAsciiCodec, RawQualityCodec, RawNameCo
 }
 
 impl<W, S, Q, N, K> DryIceWriterBuilder<W, S, Q, N, K> {
+    /// Enable or disable structural validation of input records.
+    #[must_use]
+    pub fn validate_records(mut self, validate: bool) -> Self {
+        self.options.validate_records = validate;
+        self
+    }
     /// Set the block size policy in records.
     #[must_use]
     pub fn target_block_records(mut self, n: usize) -> Self {
@@ -122,9 +128,7 @@ impl<W, Q, N, K> DryIceWriterBuilder<W, RawAsciiCodec, Q, N, K> {
 
     /// Configure the writer to omit sequence data entirely.
     ///
-    /// Records written through this builder must still satisfy the normal
-    /// sequence/quality length invariant, which for omitted sequence payloads
-    /// means writing empty sequence and quality fields.
+    /// The omitted sequence codec requires an empty input sequence.
     #[must_use]
     pub fn omit_sequence(self) -> DryIceWriterBuilder<W, OmittedSequenceCodec, Q, N, K> {
         self.sequence_codec::<OmittedSequenceCodec>()
@@ -533,10 +537,18 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     ///
     /// Returns an error if the record fails validation, if the file header cannot
     /// be written, or if flushing the current block fails.
-    pub fn write_record<R: SeqRecordLike>(&mut self, record: &R) -> Result<(), DryIceError> {
+    pub fn write_record<'a, P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: impl Into<SeqRecordView<'a, P, V>>,
+    ) -> Result<(), DryIceError> {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
+        let record = record.into();
+        self.block_builder.admit(&record)?;
         self.ensure_header_written()?;
         let checkpoint = self.block_builder.checkpoint();
-        self.block_builder.push_record(record)?;
+        self.block_builder.push_record(&record)?;
 
         if self.block_builder.should_flush()
             && let Err(error) = self.flush_block()
@@ -559,9 +571,22 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     /// Returns an error if the record fails validation, if the key cannot be
     /// encoded, if the file header cannot be written, or if flushing the current
     /// block fails.
-    pub fn write_record_with_key<R: SeqRecordLike>(
+    pub fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
         &mut self,
-        record: &R,
+        record: impl Into<SeqRecordView<'a, P, V>>,
+        key: &K,
+    ) -> Result<(), DryIceError> {
+        if self.poisoned {
+            return Err(DryIceError::OperationFailed);
+        }
+        let record = record.into();
+        self.block_builder.admit(&record)?;
+        self.write_admitted_with_key(&record, key)
+    }
+
+    fn write_admitted_with_key<P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: &SeqRecordView<'_, P, V>,
         key: &K,
     ) -> Result<(), DryIceError> {
         self.ensure_header_written()?;
@@ -585,7 +610,8 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     /// Returns an error if the file header cannot be written, if the key cannot
     /// be encoded, or if flushing the current block fails.
     pub fn write_key_only(&mut self, key: &K) -> Result<(), DryIceError> {
-        self.write_record_with_key(&EMPTY_RECORD, key)
+        let record = (&EMPTY_RECORD).into();
+        self.write_admitted_with_key(&record, key)
     }
 }
 

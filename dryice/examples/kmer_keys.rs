@@ -7,9 +7,7 @@
 //!
 //! Run with: `cargo run --example kmer_keys`
 
-use dryice::{
-    DefaultMinimizer64, DryIceReader, DryIceWriter, Minimizer64, SeqRecord, SeqRecordLike,
-};
+use dryice::{DefaultMinimizer64, DryIceReader, DryIceWriter, Minimizer64, SeqRecord};
 
 fn main() -> Result<(), dryice::DryIceError> {
     let record = SeqRecord::new(

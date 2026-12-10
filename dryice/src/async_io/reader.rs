@@ -15,7 +15,7 @@ use crate::{
     error::DryIceError,
     fields::{AllFields, Key, SelectionPlan},
     key::{NoRecordKey, RecordKey},
-    record::{SeqRecord, SeqRecordExt, SeqRecordLike},
+    record::{Checked, SeqRecord, SeqRecordLike, SeqRecordView, Unchecked, WithQuality},
 };
 
 use super::format as async_format;
@@ -208,6 +208,7 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
                     found: header.quality_codec_tag,
                 });
             }
+            BlockDecoder::verify_quality_presence::<Q>(&header)?;
             if header.name_codec_tag != N::TYPE_TAG {
                 return Err(DryIceError::NameCodecMismatch {
                     expected: N::TYPE_TAG,
@@ -224,50 +225,122 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
         }
     }
 
+    /// Borrow the fully prepared current record without asserting structural validity.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn view(&self) -> SeqRecordView<'_, Q::Retention, Unchecked> {
+        self.current_block
+            .as_ref()
+            .expect("view() called with no current record")
+            .view::<Q>()
+    }
+
+    /// Validate the current record, caching evidence until advancement.
+    ///
+    /// # Errors
+    /// Returns an error if the current record is structurally invalid.
+    ///
+    /// # Panics
+    /// Panics if no fully prepared current record is available.
+    pub fn checked_view(
+        &mut self,
+    ) -> Result<SeqRecordView<'_, Q::Retention, Checked>, DryIceError> {
+        self.current_block
+            .as_mut()
+            .expect("checked_view() called with no current record")
+            .checked_view::<Q>()
+    }
+
+    /// Copy the fully prepared current record, preserving quality presence.
+    ///
+    /// # Errors
+    /// The signature retains compatibility with the legacy owned conversion.
+    ///
+    /// # Panics
+    /// Panics if no fully prepared current record is available.
+    pub fn to_seq_record(&self) -> Result<SeqRecord<Q::Retention>, DryIceError> {
+        Ok(self.view().to_owned())
+    }
+
+    /// Borrow the current record's name.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        self.current_block
+            .as_ref()
+            .expect("name() called with no current record")
+            .current_name()
+    }
+
+    /// Borrow the current record's sequence.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn sequence(&self) -> &[u8] {
+        self.current_block
+            .as_ref()
+            .expect("sequence() called with no current record")
+            .current_sequence()
+    }
+
     /// Collect all remaining records into a vector (allocates per record).
     ///
     /// # Errors
     ///
     /// Returns an error if a block cannot be loaded or decoded.
-    pub async fn into_records(mut self) -> Result<Vec<SeqRecord>, DryIceError> {
+    pub async fn into_records(mut self) -> Result<Vec<SeqRecord<Q::Retention>>, DryIceError> {
         let mut records = Vec::new();
         while self.next_record().await? {
-            records.push(self.to_seq_record()?);
+            records.push(self.view().to_owned());
         }
         Ok(records)
     }
 }
 
-impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> SeqRecordLike
-    for AsyncDryIceReader<R, S, Q, N, K>
+impl<
+    R: AsyncReadExt + Unpin,
+    S: SequenceCodec,
+    Q: QualityCodec<Retention = WithQuality>,
+    N: NameCodec,
+    K,
+> AsyncDryIceReader<R, S, Q, N, K>
+{
+    /// Borrow the current record's quality.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn quality(&self) -> &[u8] {
+        self.current_block
+            .as_ref()
+            .expect("quality() called with no current record")
+            .current_quality()
+    }
+}
+
+impl<
+    R: AsyncReadExt + Unpin,
+    S: SequenceCodec,
+    Q: QualityCodec<Retention = WithQuality>,
+    N: NameCodec,
+    K,
+> SeqRecordLike for AsyncDryIceReader<R, S, Q, N, K>
 {
     fn name(&self) -> &[u8] {
-        debug_assert!(
-            self.current_block.is_some(),
-            "name() called with no current record"
-        );
-        self.current_block
-            .as_ref()
-            .map_or(&[], BlockDecoder::current_name)
+        self.name()
     }
-
     fn sequence(&self) -> &[u8] {
-        debug_assert!(
-            self.current_block.is_some(),
-            "sequence() called with no current record"
-        );
-        self.current_block
-            .as_ref()
-            .map_or(&[], BlockDecoder::current_sequence)
+        self.sequence()
     }
-
     fn quality(&self) -> &[u8] {
-        debug_assert!(
-            self.current_block.is_some(),
-            "quality() called with no current record"
-        );
-        self.current_block
-            .as_ref()
-            .map_or(&[], BlockDecoder::current_quality)
+        self.quality()
+    }
+    fn as_view(&self) -> SeqRecordView<'_, WithQuality, Unchecked> {
+        self.view()
     }
 }

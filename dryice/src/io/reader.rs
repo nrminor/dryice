@@ -16,7 +16,7 @@ use crate::{
     },
     format,
     key::{Bytes8Key, Bytes16Key, NoRecordKey, RecordKey},
-    record::{SeqRecord, SeqRecordExt, SeqRecordLike},
+    record::{Checked, SeqRecord, SeqRecordLike, SeqRecordView, Unchecked, WithQuality},
 };
 
 /// Private marker type used to track a missing reader source in the builder.
@@ -36,6 +36,17 @@ pub struct ReadSelectedFields<F>(PhantomData<F>);
 /// This reader still advances through whole records in order, but it only
 /// prepares the fields implied by the selected field set. The selected field
 /// methods then live on [`SelectedRecord`] rather than on the reader itself.
+///
+/// A selected quality field does not make omitted qualities available:
+///
+/// ```compile_fail
+/// use dryice::{fields::Quality, NoRecordKey, OmittedQualityCodec, RawAsciiCodec,
+///     RawNameCodec, SelectedRecord};
+/// fn quality(row: &SelectedRecord<'_, &[u8], RawAsciiCodec, OmittedQualityCodec,
+///     RawNameCodec, NoRecordKey, Quality>) {
+///     let _ = row.quality();
+/// }
+/// ```
 pub struct SelectedDryIceReader<
     R,
     S = RawAsciiCodec,
@@ -94,6 +105,7 @@ where
             found: header.quality_codec_tag,
         });
     }
+    BlockDecoder::verify_quality_presence::<Q>(header)?;
     if header.name_codec_tag != N::TYPE_TAG {
         return Err(DryIceError::NameCodecMismatch {
             expected: N::TYPE_TAG,
@@ -667,7 +679,7 @@ impl<R, S, Q, N, K, F> SelectedRecord<'_, R, S, Q, N, K, F>
 where
     R: Read,
     S: SequenceCodec,
-    Q: QualityCodec,
+    Q: QualityCodec<Retention = WithQuality>,
     N: NameCodec,
     F: SelectionExpr + HasQuality,
 {
@@ -788,34 +800,125 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> DryIceReader<R
         self.next_record_prepared::<AllFields>()
     }
 
-    /// Consume this reader into an iterator of owned [`SeqRecord`] values.
-    pub fn into_records(self) -> DryIceRecords<R, S, Q, N, K> {
-        DryIceRecords { reader: self }
+    /// Borrow the fully prepared current record without asserting structural validity.
+    ///
+    /// Omitted qualities cannot be accessed through the full view:
+    ///
+    /// ```compile_fail
+    /// use dryice::{DryIceReader, OmittedQualityCodec, RawAsciiCodec};
+    /// fn quality(reader: &DryIceReader<&[u8], RawAsciiCodec, OmittedQualityCodec>) {
+    ///     let _ = reader.view().quality();
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn view(&self) -> SeqRecordView<'_, Q::Retention, Unchecked> {
+        self.current_block
+            .as_ref()
+            .expect("view() called with no current record")
+            .view::<Q>()
     }
-}
 
-impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> SeqRecordLike
-    for DryIceReader<R, S, Q, N, K>
-{
-    fn name(&self) -> &[u8] {
+    /// Validate and borrow the current record, caching evidence until advancement.
+    ///
+    /// The reader cannot advance while a checked view is still in use:
+    ///
+    /// ```compile_fail
+    /// use dryice::DryIceReader;
+    /// fn advance(reader: &mut DryIceReader<&[u8]>) {
+    ///     let view = reader.checked_view().expect("valid record");
+    ///     reader.next_record().expect("advance");
+    ///     let _ = view.sequence();
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns an error if the current record is structurally invalid.
+    ///
+    /// # Panics
+    /// Panics if no fully prepared current record is available.
+    pub fn checked_view(
+        &mut self,
+    ) -> Result<SeqRecordView<'_, Q::Retention, Checked>, DryIceError> {
+        self.current_block
+            .as_mut()
+            .expect("checked_view() called with no current record")
+            .checked_view::<Q>()
+    }
+
+    /// Copy the fully prepared current record, preserving quality presence.
+    ///
+    /// # Errors
+    /// The signature retains compatibility with the legacy owned conversion.
+    ///
+    /// # Panics
+    /// Panics if no fully prepared current record is available.
+    pub fn to_seq_record(&self) -> Result<SeqRecord<Q::Retention>, DryIceError> {
+        Ok(self.view().to_owned())
+    }
+
+    /// Borrow the current record's name.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
         self.current_block
             .as_ref()
             .expect("name() called with no current record")
             .current_name()
     }
 
-    fn sequence(&self) -> &[u8] {
+    /// Borrow the current record's sequence.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn sequence(&self) -> &[u8] {
         self.current_block
             .as_ref()
             .expect("sequence() called with no current record")
             .current_sequence()
     }
 
-    fn quality(&self) -> &[u8] {
+    /// Consume this reader into an iterator of owned [`SeqRecord`] values.
+    pub fn into_records(self) -> DryIceRecords<R, S, Q, N, K> {
+        DryIceRecords { reader: self }
+    }
+}
+
+impl<R: Read, S: SequenceCodec, Q: QualityCodec<Retention = WithQuality>, N: NameCodec, K>
+    DryIceReader<R, S, Q, N, K>
+{
+    /// Borrow the current record's quality.
+    ///
+    /// # Panics
+    /// Panics if no current record has the required fields prepared.
+    #[must_use]
+    pub fn quality(&self) -> &[u8] {
         self.current_block
             .as_ref()
             .expect("quality() called with no current record")
             .current_quality()
+    }
+}
+
+impl<R: Read, S: SequenceCodec, Q: QualityCodec<Retention = WithQuality>, N: NameCodec, K>
+    SeqRecordLike for DryIceReader<R, S, Q, N, K>
+{
+    fn name(&self) -> &[u8] {
+        self.name()
+    }
+    fn sequence(&self) -> &[u8] {
+        self.sequence()
+    }
+    fn quality(&self) -> &[u8] {
+        self.quality()
+    }
+    fn as_view(&self) -> SeqRecordView<'_, WithQuality, Unchecked> {
+        self.view()
     }
 }
 
@@ -833,11 +936,11 @@ pub struct DryIceRecords<
 impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> Iterator
     for DryIceRecords<R, S, Q, N, K>
 {
-    type Item = Result<SeqRecord, DryIceError>;
+    type Item = Result<SeqRecord<Q::Retention>, DryIceError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.reader.next_record() {
-            Ok(true) => Some(self.reader.to_seq_record()),
+            Ok(true) => Some(Ok(self.reader.view().to_owned())),
             Ok(false) => None,
             Err(e) => Some(Err(e)),
         }

@@ -11,9 +11,9 @@ use pyo3::wrap_pyfunction;
 use dryice::{
     BinnedQualityCodec, Bytes8Key, Compression, DefaultMinimizer64, DefaultPrefixKmer64,
     DryIceError, DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey,
-    OmittedNameCodec, OmittedQualityCodec, OmittedSequenceCodec,
-    SelectedDryIceReader as RustSelectedReader, SeqRecordLike, SplitNameCodec, TempDryIceFile,
-    TwoBitExactCodec, TwoBitLossyNCodec,
+    OmittedNameCodec, OmittedQualityCodec, OmittedSequenceCodec, QualityPresence,
+    SelectedDryIceReader as RustSelectedReader, SeqRecordView, SplitNameCodec, TempDryIceFile,
+    TwoBitExactCodec, TwoBitLossyNCodec, ValidationState,
     fields::{Key as SelectKey, Name as SelectName, Quality as SelectQuality},
     fields::{Sequence as SelectSequence, SequenceKey as SelectSequenceKey},
 };
@@ -23,31 +23,13 @@ fn to_py_err(e: DryIceError) -> PyErr {
     PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string())
 }
 
-struct SliceRecord<'a> {
-    name: &'a [u8],
-    sequence: &'a [u8],
-    quality: &'a [u8],
-}
-
-impl SeqRecordLike for SliceRecord<'_> {
-    fn name(&self) -> &[u8] {
-        self.name
-    }
-
-    fn sequence(&self) -> &[u8] {
-        self.sequence
-    }
-
-    fn quality(&self) -> &[u8] {
-        self.quality
-    }
-}
-
 type BufferReader = Cursor<Vec<u8>>;
 
 macro_rules! dispatch_all_writers {
     ($self:expr, $method:ident ( $($arg:expr),* )) => {
         match $self {
+            WriterInner::RawOmitRaw(w) => w.$method($($arg),*),
+            WriterInner::RawOmitRawB8(w) => w.$method($($arg),*),
             WriterInner::RawRawRaw(w) => w.$method($($arg),*),
             WriterInner::TwoBitRawRaw(w) => w.$method($($arg),*),
             WriterInner::TwoBitBinnedSplit(w) => w.$method($($arg),*),
@@ -64,6 +46,8 @@ macro_rules! dispatch_all_writers {
 macro_rules! dispatch_all_readers {
     ($self:expr, $method:ident ( $($arg:expr),* )) => {
         match $self {
+            ReaderInner::RawOmitRaw(r) => r.$method($($arg),*),
+            ReaderInner::RawOmitRawB8(r) => r.$method($($arg),*),
             ReaderInner::RawRawRaw(r) => r.$method($($arg),*),
             ReaderInner::TwoBitRawRaw(r) => r.$method($($arg),*),
             ReaderInner::TwoBitBinnedSplit(r) => r.$method($($arg),*),
@@ -78,6 +62,8 @@ macro_rules! dispatch_all_readers {
 }
 
 enum WriterInner<W> {
+    RawOmitRaw(RustWriter<W, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, NoRecordKey>),
+    RawOmitRawB8(RustWriter<W, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, Bytes8Key>),
     RawRawRaw(RustWriter<W, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitRawRaw(RustWriter<W, TwoBitExactCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitBinnedSplit(
@@ -100,13 +86,18 @@ enum WriterInner<W> {
 }
 
 impl<W: Write> WriterInner<W> {
-    fn write_record(&mut self, record: &SliceRecord<'_>) -> Result<(), DryIceError> {
+    fn write_record<'a, P: QualityPresence, V: ValidationState>(
+        &mut self,
+        record: SeqRecordView<'a, P, V>,
+    ) -> Result<(), DryIceError> {
         match self {
+            Self::RawOmitRaw(w) => w.write_record(record),
             Self::RawRawRaw(w) => w.write_record(record),
             Self::TwoBitRawRaw(w) => w.write_record(record),
             Self::TwoBitBinnedSplit(w) => w.write_record(record),
             Self::LossyBinnedSplit(w) => w.write_record(record),
-            Self::RawRawRawB8(_)
+            Self::RawOmitRawB8(_)
+            | Self::RawRawRawB8(_)
             | Self::RawOmitOmitB8(_)
             | Self::RawSeqOnlyB8(_)
             | Self::RawNameOnlyB8(_)
@@ -116,12 +107,20 @@ impl<W: Write> WriterInner<W> {
         }
     }
 
-    fn write_record_with_key(
+    fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
         &mut self,
-        record: &SliceRecord<'_>,
+        record: SeqRecordView<'a, P, V>,
         key: &[u8],
     ) -> Result<(), DryIceError> {
         match self {
+            Self::RawOmitRawB8(w) => {
+                let k = Bytes8Key(key.try_into().map_err(|_| {
+                    DryIceError::InvalidRecordKeyEncoding {
+                        message: "key must be exactly 8 bytes",
+                    }
+                })?);
+                w.write_record_with_key(record, &k)
+            },
             Self::RawRawRawB8(w) => {
                 let k = Bytes8Key(key.try_into().map_err(|_| {
                     DryIceError::InvalidRecordKeyEncoding {
@@ -184,6 +183,8 @@ enum Projection {
 }
 
 enum ReaderInner<R> {
+    RawOmitRaw(RustReader<R, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, NoRecordKey>),
+    RawOmitRawB8(RustReader<R, RawAsciiCodec, OmittedQualityCodec, RawNameCodec, Bytes8Key>),
     RawRawRaw(RustReader<R, RawAsciiCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitRawRaw(RustReader<R, TwoBitExactCodec, RawQualityCodec, RawNameCodec, NoRecordKey>),
     TwoBitBinnedSplit(
@@ -210,6 +211,22 @@ impl<R: Read> ReaderInner<R> {
         dispatch_all_readers!(self, next_record())
     }
 
+    fn validate_current(&mut self) -> Result<(), DryIceError> {
+        match self {
+            Self::RawOmitRaw(r) => r.checked_view().map(|_| ()),
+            Self::RawOmitRawB8(r) => r.checked_view().map(|_| ()),
+            Self::RawRawRaw(r) => r.checked_view().map(|_| ()),
+            Self::TwoBitRawRaw(r) => r.checked_view().map(|_| ()),
+            Self::TwoBitBinnedSplit(r) => r.checked_view().map(|_| ()),
+            Self::LossyBinnedSplit(r) => r.checked_view().map(|_| ()),
+            Self::RawRawRawB8(r) => r.checked_view().map(|_| ()),
+            Self::RawOmitOmitB8(r) => r.checked_view().map(|_| ()),
+            Self::RawSeqOnlyB8(r) => r.checked_view().map(|_| ()),
+            Self::RawNameOnlyB8(r) => r.checked_view().map(|_| ()),
+            Self::TwoBitBinnedSplitB8(r) => r.checked_view().map(|_| ()),
+        }
+    }
+
     fn name(&self) -> &[u8] {
         dispatch_all_readers!(self, name())
     }
@@ -218,12 +235,21 @@ impl<R: Read> ReaderInner<R> {
         dispatch_all_readers!(self, sequence())
     }
 
-    fn quality(&self) -> &[u8] {
-        dispatch_all_readers!(self, quality())
+    fn quality(&self) -> Option<&[u8]> {
+        match self {
+            Self::RawRawRaw(r) => Some(r.quality()),
+            Self::TwoBitRawRaw(r) => Some(r.quality()),
+            Self::TwoBitBinnedSplit(r) => Some(r.quality()),
+            Self::LossyBinnedSplit(r) => Some(r.quality()),
+            Self::RawRawRawB8(r) => Some(r.quality()),
+            Self::TwoBitBinnedSplitB8(r) => Some(r.quality()),
+            _ => None,
+        }
     }
 
     fn record_key(&self) -> Result<Option<Vec<u8>>, DryIceError> {
         match self {
+            Self::RawOmitRawB8(r) => Ok(Some(r.record_key()?.0.to_vec())),
             Self::RawRawRawB8(r) => Ok(Some(r.record_key()?.0.to_vec())),
             Self::RawOmitOmitB8(r) => Ok(Some(r.record_key()?.0.to_vec())),
             Self::RawSeqOnlyB8(r) => Ok(Some(r.record_key()?.0.to_vec())),
@@ -432,7 +458,7 @@ fn next_quality_record<R, S, Q, N, K>(
 where
     R: Read,
     S: dryice::SequenceCodec,
-    Q: dryice::QualityCodec,
+    Q: dryice::QualityCodec<Retention = dryice::WithQuality>,
     N: dryice::NameCodec,
 {
     Ok(reader
@@ -502,18 +528,28 @@ impl<R: Read> SelectedReaderInner<R> {
 
 fn build_writer_inner<W: Write>(
     inner: W,
-    sequence_codec: &str,
-    quality_codec: &str,
-    name_codec: &str,
-    record_key: &str,
+    codecs: (&str, &str, &str, &str),
     target_block_records: usize,
     compression: Compression,
+    validate_records: bool,
 ) -> PyResult<WriterInner<W>> {
+    let (sequence_codec, quality_codec, name_codec, record_key) = codecs;
     let builder = RustWriter::builder()
         .inner(inner)
         .compression(compression)
+        .validate_records(validate_records)
         .target_block_records(target_block_records);
     let writer = match (sequence_codec, quality_codec, name_codec, record_key) {
+        ("raw", "omitted", "raw", "none") => {
+            WriterInner::RawOmitRaw(builder.omit_quality().build().map_err(to_py_err)?)
+        },
+        ("raw", "omitted", "raw", "bytes8") => WriterInner::RawOmitRawB8(
+            builder
+                .omit_quality()
+                .bytes8_key()
+                .build()
+                .map_err(to_py_err)?,
+        ),
         ("raw", "raw", "raw", "none") => {
             WriterInner::RawRawRaw(builder.build().map_err(to_py_err)?)
         },
@@ -591,6 +627,7 @@ struct WriterBuilder {
     record_key: String,
     target_block_records: usize,
     compression: Compression,
+    validate_records: bool,
 }
 
 #[pymethods]
@@ -604,6 +641,7 @@ impl WriterBuilder {
             record_key: "none".to_string(),
             target_block_records: 8192,
             compression: Compression::None,
+            validate_records: false,
         }
     }
 
@@ -619,6 +657,16 @@ impl WriterBuilder {
 
     fn binned_quality(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
         slf.quality_codec = "binned".to_string();
+        slf
+    }
+
+    fn omit_quality(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
+        slf.quality_codec = "omitted".to_string();
+        slf
+    }
+
+    fn validate_records(mut slf: PyRefMut<'_, Self>, validate: bool) -> PyRefMut<'_, Self> {
+        slf.validate_records = validate;
         slf
     }
 
@@ -706,12 +754,15 @@ impl WriterBuilder {
     fn build(&self) -> PyResult<Writer> {
         let inner = build_writer_inner(
             Vec::new(),
-            self.sequence_codec.as_str(),
-            self.quality_codec.as_str(),
-            self.name_codec.as_str(),
-            self.record_key.as_str(),
+            (
+                self.sequence_codec.as_str(),
+                self.quality_codec.as_str(),
+                self.name_codec.as_str(),
+                self.record_key.as_str(),
+            ),
             self.target_block_records,
             self.compression,
+            self.validate_records,
         )?;
 
         Ok(Writer { inner: Some(inner) })
@@ -727,12 +778,15 @@ impl WriterBuilder {
             .map_err(to_py_err)?;
         let inner = build_writer_inner(
             file,
-            self.sequence_codec.as_str(),
-            self.quality_codec.as_str(),
-            self.name_codec.as_str(),
-            self.record_key.as_str(),
+            (
+                self.sequence_codec.as_str(),
+                self.quality_codec.as_str(),
+                self.name_codec.as_str(),
+                self.record_key.as_str(),
+            ),
             self.target_block_records,
             self.compression,
+            self.validate_records,
         )?;
 
         Ok(TempWriter { inner: Some(inner) })
@@ -751,40 +805,42 @@ impl Writer {
         WriterBuilder::new()
     }
 
-    fn write_record(&mut self, name: &[u8], sequence: &[u8], quality: &[u8]) -> PyResult<()> {
-        let record = SliceRecord {
-            name,
-            sequence,
-            quality,
-        };
-        self.inner
-            .as_mut()
-            .ok_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
-            })?
-            .write_record(&record)
-            .map_err(to_py_err)
+    #[pyo3(signature = (name, sequence, quality))]
+    fn write_record(
+        &mut self,
+        name: &[u8],
+        sequence: &[u8],
+        quality: Option<&[u8]>,
+    ) -> PyResult<()> {
+        let writer = self.inner.as_mut().ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
+        })?;
+        match quality {
+            Some(quality) => {
+                writer.write_record(SeqRecordView::from_slices(name, sequence, quality))
+            },
+            None => writer.write_record(SeqRecordView::from_sequence(name, sequence)),
+        }
+        .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (name, sequence, quality, key))]
     fn write_record_with_key(
         &mut self,
         name: &[u8],
         sequence: &[u8],
-        quality: &[u8],
+        quality: Option<&[u8]>,
         key: &[u8],
     ) -> PyResult<()> {
-        let record = SliceRecord {
-            name,
-            sequence,
-            quality,
-        };
-        self.inner
-            .as_mut()
-            .ok_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
-            })?
-            .write_record_with_key(&record, key)
-            .map_err(to_py_err)
+        let writer = self.inner.as_mut().ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
+        })?;
+        match quality {
+            Some(quality) => writer
+                .write_record_with_key(SeqRecordView::from_slices(name, sequence, quality), key),
+            None => writer.write_record_with_key(SeqRecordView::from_sequence(name, sequence), key),
+        }
+        .map_err(to_py_err)
     }
 
     fn finish(&mut self) -> PyResult<Vec<u8>> {
@@ -805,40 +861,42 @@ struct TempWriter {
 
 #[pymethods]
 impl TempWriter {
-    fn write_record(&mut self, name: &[u8], sequence: &[u8], quality: &[u8]) -> PyResult<()> {
-        let record = SliceRecord {
-            name,
-            sequence,
-            quality,
-        };
-        self.inner
-            .as_mut()
-            .ok_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
-            })?
-            .write_record(&record)
-            .map_err(to_py_err)
+    #[pyo3(signature = (name, sequence, quality))]
+    fn write_record(
+        &mut self,
+        name: &[u8],
+        sequence: &[u8],
+        quality: Option<&[u8]>,
+    ) -> PyResult<()> {
+        let writer = self.inner.as_mut().ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
+        })?;
+        match quality {
+            Some(quality) => {
+                writer.write_record(SeqRecordView::from_slices(name, sequence, quality))
+            },
+            None => writer.write_record(SeqRecordView::from_sequence(name, sequence)),
+        }
+        .map_err(to_py_err)
     }
 
+    #[pyo3(signature = (name, sequence, quality, key))]
     fn write_record_with_key(
         &mut self,
         name: &[u8],
         sequence: &[u8],
-        quality: &[u8],
+        quality: Option<&[u8]>,
         key: &[u8],
     ) -> PyResult<()> {
-        let record = SliceRecord {
-            name,
-            sequence,
-            quality,
-        };
-        self.inner
-            .as_mut()
-            .ok_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
-            })?
-            .write_record_with_key(&record, key)
-            .map_err(to_py_err)
+        let writer = self.inner.as_mut().ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("writer already finished")
+        })?;
+        match quality {
+            Some(quality) => writer
+                .write_record_with_key(SeqRecordView::from_slices(name, sequence, quality), key),
+            None => writer.write_record_with_key(SeqRecordView::from_sequence(name, sequence), key),
+        }
+        .map_err(to_py_err)
     }
 
     fn finish(&mut self) -> PyResult<()> {
@@ -867,11 +925,16 @@ struct Record {
 }
 
 impl Record {
-    fn full(name: Vec<u8>, sequence: Vec<u8>, quality: Vec<u8>, key: Option<Vec<u8>>) -> Self {
+    fn full(
+        name: Vec<u8>,
+        sequence: Vec<u8>,
+        quality: Option<Vec<u8>>,
+        key: Option<Vec<u8>>,
+    ) -> Self {
         Self {
             name: Some(name),
             sequence: Some(sequence),
-            quality: Some(quality),
+            quality,
             key,
         }
     }
@@ -1021,6 +1084,7 @@ struct ReaderBuilder {
     name_codec: String,
     record_key: String,
     selected_fields: Vec<String>,
+    validate_records: bool,
 }
 
 #[pymethods]
@@ -1033,6 +1097,7 @@ impl ReaderBuilder {
             name_codec: "raw".to_string(),
             record_key: "none".to_string(),
             selected_fields: Vec::new(),
+            validate_records: false,
         }
     }
 
@@ -1048,6 +1113,16 @@ impl ReaderBuilder {
 
     fn binned_quality(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
         slf.quality_codec = "binned".to_string();
+        slf
+    }
+
+    fn validate_records(mut slf: PyRefMut<'_, Self>, validate: bool) -> PyRefMut<'_, Self> {
+        slf.validate_records = validate;
+        slf
+    }
+
+    fn omit_quality(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
+        slf.quality_codec = "omitted".to_string();
         slf
     }
 
@@ -1132,6 +1207,11 @@ impl ReaderBuilder {
     fn build(&self, data: Vec<u8>) -> PyResult<Reader> {
         let cursor = Cursor::new(data);
         let projection = parse_projection(&self.selected_fields, self.record_key.as_str())?;
+        if self.validate_records && !matches!(projection, Projection::All) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "record validation requires a full-record reader, not a partial projection",
+            ));
+        }
         let inner = build_reader_inner(
             cursor,
             (
@@ -1144,6 +1224,7 @@ impl ReaderBuilder {
         )?;
         Ok(Reader {
             inner: ReaderKind::Buffer(inner),
+            validate_records: self.validate_records,
         })
     }
 
@@ -1153,6 +1234,11 @@ impl ReaderBuilder {
             .map_err(DryIceError::from)
             .map_err(to_py_err)?;
         let projection = parse_projection(&self.selected_fields, self.record_key.as_str())?;
+        if self.validate_records && !matches!(projection, Projection::All) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "record validation requires a full-record reader, not a partial projection",
+            ));
+        }
         let inner = build_reader_inner(
             file,
             (
@@ -1165,6 +1251,7 @@ impl ReaderBuilder {
         )?;
         Ok(Reader {
             inner: ReaderKind::File(inner),
+            validate_records: self.validate_records,
         })
     }
 }
@@ -1172,6 +1259,7 @@ impl ReaderBuilder {
 #[pyclass]
 struct Reader {
     inner: ReaderKind,
+    validate_records: bool,
 }
 
 #[pymethods]
@@ -1187,7 +1275,10 @@ impl Reader {
         let inner = ReaderKind::Buffer(ReaderKindInner::Full(ReaderInner::RawRawRaw(
             RustReader::new(cursor).map_err(to_py_err)?,
         )));
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            validate_records: false,
+        })
     }
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -1196,8 +1287,8 @@ impl Reader {
 
     fn __next__(&mut self) -> PyResult<Option<Record>> {
         match &mut self.inner {
-            ReaderKind::Buffer(inner) => next_reader_record(inner),
-            ReaderKind::File(inner) => next_reader_record(inner),
+            ReaderKind::Buffer(inner) => next_reader_record(inner, self.validate_records),
+            ReaderKind::File(inner) => next_reader_record(inner, self.validate_records),
         }
     }
 }
@@ -1212,7 +1303,10 @@ enum ReaderKindInner<R> {
     Selected(SelectedReaderInner<R>),
 }
 
-fn next_reader_record<R: Read>(inner: &mut ReaderKindInner<R>) -> PyResult<Option<Record>> {
+fn next_reader_record<R: Read>(
+    inner: &mut ReaderKindInner<R>,
+    validate_records: bool,
+) -> PyResult<Option<Record>> {
     match inner {
         ReaderKindInner::Full(inner) => {
             let has_record = inner.next_record().map_err(to_py_err)?;
@@ -1220,9 +1314,12 @@ fn next_reader_record<R: Read>(inner: &mut ReaderKindInner<R>) -> PyResult<Optio
                 return Ok(None);
             }
 
+            if validate_records {
+                inner.validate_current().map_err(to_py_err)?;
+            }
             let name = inner.name().to_vec();
             let sequence = inner.sequence().to_vec();
-            let quality = inner.quality().to_vec();
+            let quality = inner.quality().map(<[u8]>::to_vec);
             let key = inner.record_key().map_err(to_py_err)?;
 
             Ok(Some(Record::full(name, sequence, quality, key)))
@@ -1270,6 +1367,7 @@ fn open_projected(
     )?;
     Ok(Reader {
         inner: ReaderKind::Buffer(inner),
+        validate_records: false,
     })
 }
 
@@ -1361,6 +1459,25 @@ fn build_reader_inner<R: Read>(
     projection: Projection,
 ) -> PyResult<ReaderKindInner<R>> {
     match (codec_key, projection) {
+        (("raw", "omitted", "raw", "none"), Projection::All) => {
+            Ok(ReaderKindInner::Full(ReaderInner::RawOmitRaw(
+                RustReader::builder()
+                    .inner(cursor)
+                    .omit_quality()
+                    .build()
+                    .map_err(to_py_err)?,
+            )))
+        },
+        (("raw", "omitted", "raw", "bytes8"), Projection::All) => {
+            Ok(ReaderKindInner::Full(ReaderInner::RawOmitRawB8(
+                RustReader::builder()
+                    .inner(cursor)
+                    .omit_quality()
+                    .bytes8_key()
+                    .build()
+                    .map_err(to_py_err)?,
+            )))
+        },
         (("raw", "raw", "raw", "none"), Projection::All) => Ok(ReaderKindInner::Full(
             ReaderInner::RawRawRaw(RustReader::new(cursor).map_err(to_py_err)?),
         )),

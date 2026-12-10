@@ -11,6 +11,95 @@
 //! name encodings are selected via trait-based codec type parameters,
 //! and users can implement their own codecs.
 //!
+//! # Block layout (v2)
+//!
+//! The current compression-capable format stores field sections independently.
+//! Select compression with the writer builder's `.compression(...)` method and
+//! [`Compression`]; readers discover it from section metadata.
+//!
+//! ```text
+//! +------------------------------------------------------------------+
+//! | FILE HEADER (8 bytes)                                            |
+//! |   DRYI | major: 2 (u16 LE) | minor: 0 (u16 LE)                   |
+//! |                                                                  |
+//! | BLOCK 0                                                          |
+//! |   HEADER (200 bytes)                                             |
+//! |     Record count, field codec tags, key metadata  72 bytes       |
+//! |     Five stored-byte section ranges              80 bytes        |
+//! |     Names / sequences / qualities descriptors     48 bytes       |
+//! |       Each: representation u8 | reserved [u8; 7]                 |
+//! |             logical field-encoded length u64 LE                  |
+//! |   PAYLOAD (in this order)                                        |
+//! |     Record index          uncompressed; 24 bytes/record          |
+//! |     Names                 raw or independently compressed        |
+//! |     Sequences             raw or independently compressed        |
+//! |     Qualities             raw or independently compressed        |
+//! |     Record keys           uncompressed; optional                 |
+//! |                                                                  |
+//! | BLOCK 1 ... BLOCK N                                              |
+//! +------------------------------------------------------------------+
+//! ```
+//!
+//! Field representations: raw `0`, Zstd frame `1`, LZ4 frame `2`, or Snappy
+//! framed stream `3`. Empty/omitted fields use raw zero-length descriptors;
+//! omitted fields have no payload. Field codecs run before compression.
+//!
+//! Header ranges address stored payload bytes. Record-index offsets address
+//! decompressed, still-field-encoded sections; index lengths describe original
+//! field bytes. Keys and the index remain uncompressed. Selected reads avoid
+//! unselected decompression, but do not promise skipped disk I/O.
+//!
+//! Uncompressed writers preserve v1 output; readers support both versions.
+//!
+//! # Sequence-only records and validation
+//!
+//! Quality presence and structural validity are independent:
+//! `SeqRecord<WithQuality, Unchecked>` (the default),
+//! `SeqRecord<WithoutQuality, Unchecked>`, and their [`Checked`] counterparts.
+//! Checked records require a nonempty sequence and, when present, matching
+//! quality length. These checks do not inspect nucleotide alphabets or Phred ranges.
+//!
+//! ```
+//! use dryice::{Checked, DryIceReader, DryIceWriter, SeqRecord, WithoutQuality};
+//!
+//! # fn example() -> Result<(), dryice::DryIceError> {
+//! let contig = SeqRecord::fasta(b"contig", b"ACGT")?;
+//! let read = SeqRecord::fastq(b"read", b"ACGT", b"!!!!")?;
+//! let mut writer = DryIceWriter::builder()
+//!     .inner(Vec::new())
+//!     .omit_quality()
+//!     .validate_records(true)
+//!     .build()?;
+//! writer.write_record(&contig)?;
+//! writer.write_record(read.as_view())?; // Explicitly discard quality.
+//! let bytes = writer.finish()?;
+//!
+//! let mut reader = DryIceReader::builder().inner(bytes.as_slice()).omit_quality().build()?;
+//! while reader.next_record()? {
+//!     let record: SeqRecord<WithoutQuality, Checked> = reader.checked_view()?.to_owned();
+//!     assert_eq!(record.sequence(), b"ACGT");
+//!     // No quality accessor exists, even after record.into_unchecked().
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`SeqRecord::new`] and [`SeqRecord::from_slices`] retain their `Result`
+//! signatures but do not validate lengths. [`SeqRecord::from_sequence`] represents
+//! unchecked absence. Writers default to unchecked admission; use
+//! `.validate_records(true)` to check before projection. Codec preconditions and
+//! wire safety always apply. A retaining writer rejects absent quality before
+//! append, regardless of validation policy.
+//!
+//! Borrowing and owned conversion preserve evidence for unchanged fields. Default
+//! read-back is unchecked; `checked_view()` establishes missing guarantees once
+//! for the current decoded row. Reopened files do not authenticate prior validation.
+//! Text FASTA/FASTQ parsing and exporting remain outside this crate.
+//!
+//! Custom [`QualityCodec`] implementations must declare `type Retention = WithQuality`
+//! unless they use the reserved omitted-quality representation. This declaration
+//! describes storage shape, not proof of record validity.
+//!
 //! # Writing records (default codecs)
 //!
 //! ```
@@ -365,5 +454,8 @@ pub type DefaultPrefixKmer64 = PrefixKmer64<31>;
 pub type DefaultMinimizer64 = Minimizer64<31, 15>;
 #[cfg(feature = "mmap")]
 pub use mmap_io::MmapDryIceReader;
-pub use record::{EMPTY_RECORD, EmptyRecord, SeqRecord, SeqRecordExt, SeqRecordLike};
+pub use record::{
+    Checked, EMPTY_RECORD, EmptyRecord, QualityPresence, SeqRecord, SeqRecordExt, SeqRecordLike,
+    SeqRecordView, Unchecked, ValidationState, WithQuality, WithoutQuality, validated,
+};
 pub use temp::TempDryIceFile;

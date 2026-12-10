@@ -6,6 +6,7 @@ use crate::{
     compression::{BlockDecompression, ReadSection},
     error::DryIceError,
     fields::SelectionPlan,
+    record::{Checked, QualityPresence, SeqRecordView, Unchecked},
 };
 
 use super::index::RecordIndexEntry;
@@ -49,6 +50,7 @@ pub(crate) struct BlockDecoder {
     name_state: PreparedFieldState,
     sequence_state: PreparedFieldState,
     quality_state: PreparedFieldState,
+    checked_current: bool,
 }
 
 fn section_len(range: Option<ByteRange>) -> Result<usize, DryIceError> {
@@ -86,6 +88,7 @@ impl BlockDecoder {
             name_state: PreparedFieldState::Missing,
             sequence_state: PreparedFieldState::Missing,
             quality_state: PreparedFieldState::Missing,
+            checked_current: false,
         }
     }
 
@@ -281,12 +284,44 @@ impl BlockDecoder {
     }
 
     fn clear_prepared_state(&mut self) {
+        self.checked_current = false;
         self.decoded_name_buf.clear();
         self.decoded_sequence_buf.clear();
         self.decoded_quality_buf.clear();
         self.name_state = PreparedFieldState::Missing;
         self.sequence_state = PreparedFieldState::Missing;
         self.quality_state = PreparedFieldState::Missing;
+    }
+
+    pub(crate) fn verify_quality_presence<Q: QualityCodec>(
+        header: &BlockHeader,
+    ) -> Result<(), DryIceError> {
+        if header.qualities.is_some() != Q::Retention::PRESENT {
+            return Err(DryIceError::CorruptBlockLayout {
+                message: "quality section does not match codec presence",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn view<Q: QualityCodec>(&self) -> SeqRecordView<'_, Q::Retention, Unchecked> {
+        let name = self.current_name();
+        let sequence = self.current_sequence();
+        // Even absence must have been prepared; next_key does not prepare a row.
+        let quality = self.current_quality();
+        SeqRecordView::from_decoded(name, sequence, Q::Retention::PRESENT.then_some(quality))
+            .expect("verified quality presence")
+            .with_decoded_evidence(self.checked_current)
+    }
+
+    pub(crate) fn checked_view<Q: QualityCodec>(
+        &mut self,
+    ) -> Result<SeqRecordView<'_, Q::Retention, Checked>, DryIceError> {
+        if !self.checked_current {
+            self.view::<Q>().ensure_validated()?;
+            self.checked_current = true;
+        }
+        self.view::<Q>().ensure_validated()
     }
 
     fn current_entry(&self) -> &RecordIndexEntry {

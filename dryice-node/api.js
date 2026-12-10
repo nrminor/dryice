@@ -108,6 +108,16 @@ class WriterBuilder {
     return this
   }
 
+  omitQuality() {
+    this.#inner.omitQuality()
+    return this
+  }
+
+  validateRecords(validate) {
+    this.#inner.validateRecords(validate)
+    return this
+  }
+
   splitNames() {
     this.#inner.splitNames()
     return this
@@ -226,6 +236,16 @@ class ReaderBuilder {
 
   binnedQuality() {
     this.#inner.binnedQuality()
+    return this
+  }
+
+  omitQuality() {
+    this.#inner.omitQuality()
+    return this
+  }
+
+  validateRecords(validate) {
+    this.#inner.validateRecords(validate)
     return this
   }
 

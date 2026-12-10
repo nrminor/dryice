@@ -5,7 +5,7 @@ use std::io::Read;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use dryice::{
     BinnedQualityCodec, DefaultMinimizer64, DryIceReader, DryIceWriter, OmittedNameCodec,
-    OmittedQualityCodec, OmittedSequenceCodec, SeqRecordLike, SplitNameCodec, TwoBitExactCodec,
+    OmittedQualityCodec, OmittedSequenceCodec, SplitNameCodec, TwoBitExactCodec,
 };
 use dryice_benchmarks::{
     compute_minimizer_key, generate_records, payload_size, read_fastq, read_raw_binary,

@@ -15,11 +15,11 @@ The core design center is:
 - block-oriented on-disk format
 - read-like records at the user boundary
 - parser-agnostic core Rust API
-- future Python and Node wrappers kept in mind from the beginning
+- existing Python and Node wrappers maintained alongside the Rust API
 
 ## General philosophy
 
-This project should be designed slowly and carefully before substantial implementation work begins.
+Substantial changes should be designed slowly and carefully before implementation begins.
 
 The process here is intentionally "slow until fast." The goal is to spend time on:
 
@@ -109,17 +109,17 @@ The core crate should be parser-agnostic.
 
 That means the public API should avoid coupling to one ecosystem's record types. In particular, agents should be very cautious about exposing types from external Rust bioinformatics libraries in the public surface.
 
-Current direction:
+Current boundary:
 
-- write-side boundary centered on a trait like `SeqRecordLike`
-- read-side API likely yields a crate-provided row-wise `SeqRecord`
+- write-side boundary centered on `SeqRecordLike`
+- read-side APIs provide reusable borrowed field access, selected records, and owned `SeqRecord` conversion
 - concrete internal representations remain private unless there is a strong reason to expose them
 
 Do not assume that internal types should become public just because they exist.
 
 ## Internal design center
 
-The likely internal ownership center is block-oriented state, not an elaborate internal record hierarchy.
+The internal ownership center is block-oriented state, not an elaborate internal record hierarchy.
 
 The main internal work happens around:
 
@@ -183,7 +183,7 @@ This is a general pattern for the repo:
 
 ## Wrappers matter now
 
-Python and Node wrappers are expected later.
+Python and Node wrappers are implemented.
 
 That means agents should think now about:
 
@@ -192,7 +192,7 @@ That means agents should think now about:
 - where lifetimes and generics might leak too far into the public surface
 - how errors and configuration types would translate into other ecosystems
 
-You do not need to design the wrappers now, but you do need to avoid making them artificially hard later.
+Core API changes should account for both wrappers without forcing Rust-specific lifetimes or generics into their public surfaces.
 
 ## Documentation and design artifacts
 
@@ -207,13 +207,15 @@ At the same time, avoid rewriting them noisily after every small conversational 
 
 ## Current design artifacts
 
-At the time of writing, the core planning stack includes:
+For current priorities and release sequencing, read `.agents/roadmap.md`. When changing compression contracts or evaluating their qualification, follow `.agents/wayfinder/compressed-spills/map.md`.
 
-- `.agents/dryice-design-first-pass.md`
-- `.agents/dryice-rust-architecture-plan.md`
-- `.agents/dryice-rust-design-notebook.md`
+Historical architecture rationale lives in:
 
-Agents should read and respect these before proposing major architectural shifts.
+- `.agents/finished/dryice-design-first-pass.md`
+- `.agents/finished/dryice-rust-architecture-plan.md`
+- `.agents/finished/dryice-rust-design-notebook.md`
+
+Consult these before major architectural shifts, but use current source and tests as the implementation authority. Historical open questions are not automatically current blockers.
 
 ## Workflow expectations
 

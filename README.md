@@ -34,67 +34,36 @@ just check  # runs fmt, clippy, tests, and doc checks
 DryIce organizes data onto disk with two priorities: 1) make I/O fast, and 2) use a batched, data-oriented design to get out of the CPU's way once data is in-memory. In line with these priorities, `.dryice` files feature a rich header followed by data blocks, each of which carry their own metadata, including offsets for accessing each sequence "record", as well as payloads of contiguous bytes. As mentioned, these bytes can be encoded/decoded with a variety of out-of-the-box codecs as well as user-defined codecs--DryIce is your oyster!
 
 One unique feature of `.dryice` data is that it can store arrays of keys associated with each record in the payload. These keys can be used for sorting, filtering, searching, etc. without needing each record's sequence or quality score data itself. For an application like global FASTQ sorting, this means records can be sorted purely with their record keys rather than comparing whole sequences or generating kmers on the fly.
-Below is an ASCII diagram of the file format followed by descriptions of each section.
+The diagram shows the current compression-capable format, v2. Uncompressed writers preserve v1 output; readers support both versions.
 
 ```text
-+==============================================================+
-| FILE HEADER (8 bytes)                                        |
-|--------------------------------------------------------------|
-| magic: DRYI (4 bytes)                                        |
-| version_major: u16 le                                        |
-| version_minor: u16 le                                        |
-+==============================================================+
-
-+==============================================================+
-| BLOCK 0                                                      |
-|--------------------------------------------------------------|
-| BLOCK HEADER (152 bytes)                                     |
-|   record_count: u32 le                                       |
-|   sequence_codec_tag: [u8; 16]                               |
-|   quality_codec_tag:  [u8; 16]                               |
-|   name_codec_tag:     [u8; 16]                               |
-|   has_record_key:     u8                                     |
-|   reserved:           u8                                     |
-|   record_key_width:   u16 le                                 |
-|   record_key_tag:     [u8; 16]                               |
-|   index_range:        { offset: u64 le, len: u64 le }        |
-|   names_range:        { offset: u64 le, len: u64 le }        |
-|   sequences_range:    { offset: u64 le, len: u64 le }        |
-|   qualities_range:    { offset: u64 le, len: u64 le }        |
-|   record_keys_range:  { offset: u64 le, len: u64 le }        |
-|--------------------------------------------------------------|
-| RECORD INDEX                                                 |
-|   entry 0: name_off name_len seq_off seq_len qual_off qual_l |
-|   entry 1: ...                                               |
-|   entry N: ...                                               |
-|--------------------------------------------------------------|
-| NAMES PAYLOAD (optional)                                     |
-|   [encoded name bytes for all records in this block]         |
-|--------------------------------------------------------------|
-| SEQUENCES PAYLOAD                                            |
-|   [encoded sequence bytes for all records in this block]     |
-|--------------------------------------------------------------|
-| QUALITIES PAYLOAD (optional)                                 |
-|   [encoded quality bytes for all records in this block]      |
-|--------------------------------------------------------------|
-| RECORD KEYS PAYLOAD (optional)                               |
-|   [fixed-width key bytes for all records in this block]      |
-+==============================================================+
-
-+==============================================================+
-| BLOCK 1                                                      |
-|   ...                                                        |
-+==============================================================+
-
-+==============================================================+
-| BLOCK K                                                      |
-|   ...                                                        |
-+==============================================================+
++------------------------------------------------------------------+
+| FILE HEADER (8 bytes)                                            |
+|   DRYI | major: 2 (u16 LE) | minor: 0 (u16 LE)                   |
+|                                                                  |
+| BLOCK 0                                                          |
+|   HEADER (200 bytes)                                             |
+|     Record count, field codec tags, key metadata  72 bytes       |
+|     Five stored-byte section ranges              80 bytes        |
+|     Names / sequences / qualities descriptors     48 bytes       |
+|       Each: representation u8 | reserved [u8; 7]                 |
+|             logical field-encoded length u64 LE                  |
+|   PAYLOAD (in this order)                                        |
+|     Record index          uncompressed; 24 bytes/record          |
+|     Names                 raw or independently compressed        |
+|     Sequences             raw or independently compressed        |
+|     Qualities             raw or independently compressed        |
+|     Record keys           uncompressed; optional                 |
+|                                                                  |
+| BLOCK 1 ... BLOCK N                                              |
++------------------------------------------------------------------+
 ```
+
+Field representations: raw `0`, Zstd frame `1`, LZ4 frame `2`, or Snappy framed stream `3`. Empty/omitted fields use raw zero-length descriptors; omitted fields have no payload. Field codecs run before compression.
 
 ### The File Header
 
-Every `.dryice` file begins with an 8-byte header: a 4-byte magic number (`DRYI`) followed by major and minor version numbers as little-endian `u16` values. The reader validates the magic bytes and rejects files with an unsupported major version, providing a clean upgrade path for future format evolution without breaking older readers on compatible changes.
+Every `.dryice` file begins with an 8-byte header: a 4-byte magic number (`DRYI`) followed by major and minor version numbers as little-endian `u16` values. The diagram shows version 2.0; readers validate the magic and supported version.
 
 ### Data Blocks
 
@@ -104,11 +73,11 @@ Each block is self-describing. Its header carries the codec type tags for sequen
 
 #### Block Header
 
-The v1 block header is 152 bytes and contains two kinds of information: semantic metadata (what codecs were used, how many records, whether record keys are present) and layout metadata (byte ranges for each section within the block). The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
+The v2 block header is 200 bytes: 72 bytes of semantic metadata (field codecs, record count, and record-key metadata), 80 bytes of stored section ranges, and 48 bytes of field representation descriptors. The codec identities are stored as 16-byte type tags rather than small integer enum values, which means user-defined codecs are first-class citizens in the format — the header stores whatever tag the codec declares, and the reader verifies it matches at load time.
 
-Compressed files use v2 with a 200-byte block header describing independent field sections. Readers support both versions; uncompressed writers preserve v1 output.
+Each 16-byte descriptor identifies the field section's representation and logical size after decompression but before field decoding. Compression selection is independent of field codec identity.
 
-The five section ranges (index, names, sequences, qualities, record keys) use `{ offset, len }` pairs relative to the start of the block's payload area. Optional sections like names, qualities, and record keys use zero-length ranges when absent, and the reader determines presence from the codec tags and key metadata.
+The five section ranges (index, names, sequences, qualities, record keys) use `{ offset, len }` pairs addressing stored bytes relative to the start of the block's payload area. Optional sections like names, qualities, and record keys use zero-length ranges when absent, and the reader determines presence from the codec tags and key metadata.
 
 #### Record Index
 
@@ -126,9 +95,9 @@ For external sorting, this means the merge phase can compare 8-byte or 16-byte k
 
 The `dryice` Rust library is designed around three core principles: parser independence, trait-based extensibility, and zero-copy reading.
 
-The write-side boundary is the `SeqRecordLike` trait. Any type that can provide borrowed byte slices for name, sequence, and quality fields can be written into a `dryice` file without conversion into a crate-owned type. This means users of `noodles`, `needletail`, or any other Rust sequencing library can implement `SeqRecordLike` for their record types and write them directly.
+Writers consume borrowed `SeqRecordView`s through standard conversions. Existing three-field `SeqRecordLike` adapters still work directly, so users of `noodles`, `needletail`, or other sequencing libraries do not need to allocate a crate-owned record. Sequence-only input uses the same record/view family without a quality field.
 
-The read-side boundary is the `DryIceReader` itself, which implements `SeqRecordLike` for the current record. After calling `next_record()`, the reader's `name()`, `sequence()`, and `quality()` methods return borrowed slices into owned buffers. Identity codecs avoid per-record copies; other codecs may allocate scratch storage while preparing those slices. For users who prefer iterator ergonomics, `into_records()` provides a standard `Iterator` that yields owned `SeqRecord` values.
+After `next_record()`, `reader.view()` borrows the current row with its retained quality presence. Quality-retaining readers also implement `SeqRecordLike`; omitted-quality readers have no quality accessor. Identity codecs avoid per-record copies; other codecs may allocate scratch storage while preparing those slices. The sync reader's `into_records()` iterator yields owned records with the same presence and unchecked validation state.
 
 Sequence, quality, and name encodings are selected via type parameters on the writer and reader, with sensible defaults. The writer builder uses typestate transitions to configure codecs and record keys:
 
@@ -146,6 +115,39 @@ let writer = DryIceWriter::builder()
 All codec and key traits are public, so users can implement their own encodings and key types. The type system ensures that readers and writers always have a real codec implementation behind them, and codec mismatches between writer and reader are caught at block-load time with clear error messages.
 
 An `async` feature flag enables `AsyncDryIceWriter` and `AsyncDryIceReader` types that work with `tokio::io::AsyncRead` / `AsyncWrite`. Block building and codec encoding remain synchronous; only the I/O operations are async. The same builder produces sync or async writers via `build()` or `build_async()`.
+
+### Sequence-only records and checked admission
+
+Quality presence and validation are independent: `SeqRecord<WithQuality, Unchecked>` is the default; `WithoutQuality` changes field access, while `Checked` establishes nonempty sequence and matching quality length when qualities exist. Alphabet and Phred validation are not included.
+
+```rust
+use dryice::{DryIceReader, DryIceWriter, SeqRecord};
+
+let contig = SeqRecord::fasta(b"contig", b"ACGT")?; // WithoutQuality, Checked
+let read = SeqRecord::fastq(b"read", b"ACGT", b"!!!!")?; // WithQuality, Checked
+let mut writer = DryIceWriter::builder()
+    .inner(Vec::new())
+    .omit_quality()
+    .validate_records(true)
+    .build()?;
+writer.write_record(&contig)?;
+writer.write_record(&read)?; // Explicitly projects into the same stored shape.
+let bytes = writer.finish()?;
+
+let mut reader = DryIceReader::builder()
+    .inner(bytes.as_slice())
+    .omit_quality()
+    .build()?;
+while reader.next_record()? {
+    let view = reader.checked_view()?;
+    let owned = view.to_owned(); // Preserves both axes; no revalidation.
+    assert_eq!(owned.sequence(), b"ACGT");
+}
+```
+
+For unchecked input, use `SeqRecord::from_slices(name, sequence, quality)?` or `SeqRecord::from_sequence(name, sequence)`. Writers default to unchecked semantic admission; `.validate_records(true)` checks before any fields are discarded. A quality-retaining writer always rejects absent qualities before append. Empty unchecked and key-only records remain supported. Borrowed views accept the same checked and unchecked construction patterns without allocating payloads.
+
+Default `reader.view()` and owned iteration are unchecked. `checked_view()` establishes missing guarantees once per current decoded row. Borrowing, ownership conversion, and writing reuse evidence for unchanged fields; reopening an arbitrary file does not preserve a trusted validation claim. FASTA/FASTQ text parsing and exporting remain the caller's responsibility.
 
 ### Native section compression
 
@@ -317,7 +319,7 @@ See the [examples README](dryice/examples/README.md) for more detailed descripti
 
 ## Language Wrappers
 
-Libraries for Python and Node (TypeScript/JavaScript) are coming soon!
+The [Python](dryice-python/README.md) and [Node](dryice-node/README.md) bindings support omitted qualities and explicit validation. Use `None` in Python or `null`/`undefined` in Node for absent input qualities, with `.omit_quality()` / `.omitQuality()` storage. Absent quality is distinct from a present empty byte buffer. Both writer and reader builders provide `.validate_records(bool)` / `.validateRecords(bool)`; checked reads require full-row selection.
 
 ## Citation
 

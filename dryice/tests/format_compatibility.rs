@@ -1,6 +1,6 @@
 //! Compatibility with bytes produced by the unmodified v0.4.0 writer.
 
-use dryice::{Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
+use dryice::{Bytes8Key, DryIceError, DryIceReader, DryIceWriter, SeqRecord};
 
 #[cfg(any(not(feature = "zstd"), not(feature = "lz4"), not(feature = "snappy")))]
 use dryice::Compression;

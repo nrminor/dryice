@@ -3,6 +3,7 @@
 import os
 
 import dryice_python as di
+import pytest
 
 
 def test_write_and_read_default_codecs():
@@ -200,7 +201,7 @@ def test_minimizers_builder_preset_round_trips_key_only():
     assert records[0].key == key
     assert records[0].name == b""
     assert records[0].sequence == b""
-    assert records[0].quality == b""
+    assert records[0].quality is None
 
 
 def test_minimizers_with_names_preset_round_trips_name_and_key():
@@ -219,7 +220,7 @@ def test_minimizers_with_names_preset_round_trips_name_and_key():
     assert records[0].name == b"read1"
     assert records[0].key == key
     assert records[0].sequence == b""
-    assert records[0].quality == b""
+    assert records[0].quality is None
 
 
 def test_prefix_kmers_with_sequences_preset_round_trips_sequence_and_key():
@@ -237,7 +238,7 @@ def test_prefix_kmers_with_sequences_preset_round_trips_sequence_and_key():
     assert records[0].key == key
     assert records[0].sequence == sequence
     assert records[0].name == b""
-    assert records[0].quality == b""
+    assert records[0].quality is None
 
 
 def test_empty_file():
@@ -322,7 +323,7 @@ def test_temp_file_supports_codec_and_key_presets():
     assert records[0].name == b"read1"
     assert records[0].key == key
     assert records[0].sequence == b""
-    assert records[0].quality == b""
+    assert records[0].quality is None
 
 
 def test_temp_file_persist_keeps_file(tmp_path):
@@ -370,3 +371,76 @@ def test_writer_rejects_double_finish():
         assert False, "should have raised"
     except RuntimeError:
         pass
+
+
+def test_omitted_quality_round_trip():
+    writer = di.WriterBuilder().omit_quality().build()
+    writer.write_record(b"a", b"AC", None)
+    writer.write_record(b"b", b"GT", b"!!")
+    records = list(di.ReaderBuilder().omit_quality().build(writer.finish()))
+    assert [(r.name, r.sequence, r.quality) for r in records] == [
+        (b"a", b"AC", None), (b"b", b"GT", None)
+    ]
+
+
+def test_unchecked_and_checked_writers():
+    writer = di.WriterBuilder().build()
+    writer.write_record(b"a", b"AC", b"")
+    record = next(iter(di.Reader.open(writer.finish())))
+    assert record.quality == b""
+    writer = di.WriterBuilder().validate_records(True).build()
+    with pytest.raises(RuntimeError):
+        writer.write_record(b"a", b"AC", b"")
+    with pytest.raises(RuntimeError):
+        di.WriterBuilder().build().write_record(b"a", b"AC", None)
+
+    projected = di.WriterBuilder().omit_quality().validate_records(True).build()
+    with pytest.raises(RuntimeError):
+        projected.write_record(b"bad", b"AC", b"!")
+    projected.write_record(b"good", b"AC", None)
+    records = list(di.ReaderBuilder().omit_quality().build(projected.finish()))
+    assert [(r.name, r.sequence, r.quality) for r in records] == [(b"good", b"AC", None)]
+
+
+def test_temp_keyed_compressed_omitted_quality():
+    with di.TempFile() as temp:
+        writer = di.WriterBuilder().omit_quality().bytes8_key().compression("zstd").build_temp(temp)
+        writer.write_record_with_key(b"a", b"AC", None, b"12345678")
+        writer.finish()
+        record = next(iter(di.ReaderBuilder().omit_quality().bytes8_key().build_temp(temp)))
+        assert (record.name, record.sequence, record.quality, record.key) == (
+            b"a", b"AC", None, b"12345678"
+        )
+
+
+def test_checked_read_rejects_invalid_unchecked_records():
+    writer = di.WriterBuilder().build()
+    writer.write_record(b"bad", b"AC", b"!")
+    data = writer.finish()
+    assert next(iter(di.ReaderBuilder().build(data))).quality == b"!"
+    with pytest.raises(RuntimeError):
+        next(iter(di.ReaderBuilder().validate_records(True).build(data)))
+
+    writer = di.WriterBuilder().omit_quality().build()
+    writer.write_record(b"empty", b"", None)
+    data = writer.finish()
+    assert next(iter(di.ReaderBuilder().omit_quality().build(data))).sequence == b""
+    with pytest.raises(RuntimeError):
+        next(iter(di.ReaderBuilder().omit_quality().validate_records(True).build(data)))
+
+
+def test_checked_read_valid_contig_from_temp():
+    with di.TempFile() as temp:
+        writer = di.WriterBuilder().omit_quality().build_temp(temp)
+        writer.write_record(b"contig", b"AC", None)
+        writer.finish()
+        record = next(iter(di.ReaderBuilder().omit_quality().validate_records(True).build_temp(temp)))
+        assert (record.name, record.sequence, record.quality) == (b"contig", b"AC", None)
+
+
+def test_checked_read_rejects_partial_projection():
+    writer = di.WriterBuilder().build()
+    writer.write_record(b"a", b"AC", b"!!")
+    data = writer.finish()
+    with pytest.raises(ValueError, match="validation.*full"):
+        di.ReaderBuilder().project_sequence().validate_records(True).build(data)

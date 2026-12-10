@@ -7,7 +7,9 @@
 //!
 //! Run with: `cargo run --example kmer_name_pairs`
 
-use dryice::{DefaultMinimizer64, DryIceReader, DryIceWriter, SeqRecord, SeqRecordLike};
+use dryice::{
+    DefaultMinimizer64, DryIceReader, DryIceWriter, SeqRecord, SeqRecordView, WithoutQuality,
+};
 
 fn main() -> Result<(), dryice::DryIceError> {
     let records = [
@@ -50,7 +52,7 @@ fn main() -> Result<(), dryice::DryIceError> {
             reader.record_key()?.0
         );
         assert_eq!(reader.sequence(), b"");
-        assert_eq!(reader.quality(), b"");
+        let _: SeqRecordView<'_, WithoutQuality> = reader.view();
     }
 
     Ok(())
