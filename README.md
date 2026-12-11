@@ -37,26 +37,69 @@ One unique feature of `.dryice` data is that it can store arrays of keys associa
 The diagram shows the current compression-capable format, v2. Uncompressed writers preserve v1 output; readers support both versions.
 
 ```text
-+------------------------------------------------------------------+
-| FILE HEADER (8 bytes)                                            |
-|   DRYI | major: 2 (u16 LE) | minor: 0 (u16 LE)                   |
-|                                                                  |
-| BLOCK 0                                                          |
-|   HEADER (200 bytes)                                             |
-|     Record count, field codec tags, key metadata  72 bytes       |
-|     Five stored-byte section ranges              80 bytes        |
-|     Names / sequences / qualities descriptors     48 bytes       |
-|       Each: representation u8 | reserved [u8; 7]                 |
-|             logical field-encoded length u64 LE                  |
-|   PAYLOAD (in this order)                                        |
-|     Record index          uncompressed; 24 bytes/record          |
-|     Names                 raw or independently compressed        |
-|     Sequences             raw or independently compressed        |
-|     Qualities             raw or independently compressed        |
-|     Record keys           uncompressed; optional                 |
-|                                                                  |
-| BLOCK 1 ... BLOCK N                                              |
-+------------------------------------------------------------------+
++======================================================================+
+| FILE HEADER (8 bytes)                                                |
+|----------------------------------------------------------------------|
+| magic:          DRYI (4 bytes)                                       |
+| version_major:  u16 le = 2                                           |
+| version_minor:  u16 le = 0                                           |
++======================================================================+
+
++======================================================================+
+| BLOCK 0                                                              |
+|----------------------------------------------------------------------|
+| BLOCK HEADER (200 bytes)                                             |
+|   record_count:       u32 le                                         |
+|   sequence_codec_tag: [u8; 16]                                       |
+|   quality_codec_tag:  [u8; 16]                                       |
+|   name_codec_tag:     [u8; 16]                                       |
+|   has_record_key:     u8                                             |
+|   reserved:           u8                                             |
+|   record_key_width:   u16 le                                         |
+|   record_key_tag:     [u8; 16]                                       |
+|                                                                      |
+|   index_range:        { offset: u64 le, len: u64 le }                |
+|   names_range:        { offset: u64 le, len: u64 le }                |
+|   sequences_range:    { offset: u64 le, len: u64 le }                |
+|   qualities_range:    { offset: u64 le, len: u64 le }                |
+|   record_keys_range:  { offset: u64 le, len: u64 le }                |
+|                                                                      |
+|   names_descriptor:     16 bytes                                     |
+|   sequences_descriptor: 16 bytes                                     |
+|   qualities_descriptor: 16 bytes                                     |
+|     Each descriptor:                                                 |
+|       representation: u8                                             |
+|       reserved:       [u8; 7]                                        |
+|       logical_len:    u64 le                                         |
+|----------------------------------------------------------------------|
+| RECORD INDEX (uncompressed; 24 bytes per record)                     |
+|   entry 0: name_off name_len seq_off seq_len qual_off qual_len       |
+|   entry 1: ...                                                       |
+|   ...                                                                |
+|   Each entry contains six u32 le values.                             |
+|----------------------------------------------------------------------|
+| NAMES PAYLOAD (optional)                                             |
+|   [field-encoded name bytes, raw or independently compressed]        |
+|----------------------------------------------------------------------|
+| SEQUENCES PAYLOAD                                                    |
+|   [field-encoded sequence bytes, raw or independently compressed]    |
+|----------------------------------------------------------------------|
+| QUALITIES PAYLOAD (optional)                                         |
+|   [field-encoded quality bytes, raw or independently compressed]     |
+|----------------------------------------------------------------------|
+| RECORD KEYS PAYLOAD (optional; uncompressed)                         |
+|   [fixed-width key bytes for all records in this block]              |
++======================================================================+
+
++======================================================================+
+| BLOCK 1                                                              |
+|   ...                                                                |
++======================================================================+
+
++======================================================================+
+| BLOCK K                                                              |
+|   ...                                                                |
++======================================================================+
 ```
 
 Field representations: raw `0`, Zstd frame `1`, LZ4 frame `2`, or Snappy framed stream `3`. Empty/omitted fields use raw zero-length descriptors; omitted fields have no payload. Field codecs run before compression.
