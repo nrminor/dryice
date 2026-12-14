@@ -176,25 +176,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> MmapDryIceReader<S, Q, 
                 self.version,
             )?;
             self.cursor += header_size;
-            if header.sequence_codec_tag != S::TYPE_TAG {
-                return Err(DryIceError::SequenceCodecMismatch {
-                    expected: S::TYPE_TAG,
-                    found: header.sequence_codec_tag,
-                });
-            }
-            if header.quality_codec_tag != Q::TYPE_TAG {
-                return Err(DryIceError::QualityCodecMismatch {
-                    expected: Q::TYPE_TAG,
-                    found: header.quality_codec_tag,
-                });
-            }
-            BlockDecoder::verify_quality_presence::<Q>(&header)?;
-            if header.name_codec_tag != N::TYPE_TAG {
-                return Err(DryIceError::NameCodecMismatch {
-                    expected: N::TYPE_TAG,
-                    found: header.name_codec_tag,
-                });
-            }
+            BlockDecoder::verify_codecs::<S, Q, N>(&header)?;
             let payload_size = header.validate_layout(self.max_block_bytes)?;
             if payload_size > self.mmap.len() - self.cursor {
                 return Err(DryIceError::CorruptBlockLayout {

@@ -293,6 +293,35 @@ impl BlockDecoder {
         self.quality_state = PreparedFieldState::Missing;
     }
 
+    /// Verify codec agreement independently of which fields will be prepared.
+    pub(crate) fn verify_codecs<S, Q, N>(header: &BlockHeader) -> Result<(), DryIceError>
+    where
+        S: SequenceCodec,
+        Q: QualityCodec,
+        N: NameCodec,
+    {
+        if header.sequence_codec_tag != S::TYPE_TAG {
+            return Err(DryIceError::SequenceCodecMismatch {
+                expected: S::TYPE_TAG,
+                found: header.sequence_codec_tag,
+            });
+        }
+        if header.quality_codec_tag != Q::TYPE_TAG {
+            return Err(DryIceError::QualityCodecMismatch {
+                expected: Q::TYPE_TAG,
+                found: header.quality_codec_tag,
+            });
+        }
+        Self::verify_quality_presence::<Q>(header)?;
+        if header.name_codec_tag != N::TYPE_TAG {
+            return Err(DryIceError::NameCodecMismatch {
+                expected: N::TYPE_TAG,
+                found: header.name_codec_tag,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn verify_quality_presence<Q: QualityCodec>(
         header: &BlockHeader,
     ) -> Result<(), DryIceError> {

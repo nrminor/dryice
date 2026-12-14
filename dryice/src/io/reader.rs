@@ -85,36 +85,6 @@ pub type SelectedRecordView<'a, R, S, Q, N, K, F> = SelectedRecord<'a, R, S, Q, 
 pub type SelectedNextRecord<'a, R, S, Q, N, K, F> =
     Option<SelectedRecordView<'a, R, S, Q, N, K, F>>;
 
-fn verify_block_codecs<S, Q, N>(
-    header: &crate::block::header::BlockHeader,
-) -> Result<(), DryIceError>
-where
-    S: SequenceCodec,
-    Q: QualityCodec,
-    N: NameCodec,
-{
-    if header.sequence_codec_tag != S::TYPE_TAG {
-        return Err(DryIceError::SequenceCodecMismatch {
-            expected: S::TYPE_TAG,
-            found: header.sequence_codec_tag,
-        });
-    }
-    if header.quality_codec_tag != Q::TYPE_TAG {
-        return Err(DryIceError::QualityCodecMismatch {
-            expected: Q::TYPE_TAG,
-            found: header.quality_codec_tag,
-        });
-    }
-    BlockDecoder::verify_quality_presence::<Q>(header)?;
-    if header.name_codec_tag != N::TYPE_TAG {
-        return Err(DryIceError::NameCodecMismatch {
-            expected: N::TYPE_TAG,
-            found: header.name_codec_tag,
-        });
-    }
-    Ok(())
-}
-
 /// Builder for [`DryIceReader`].
 pub struct DryIceReaderBuilder<
     R = MissingInner,
@@ -778,7 +748,7 @@ impl<R: Read, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K> DryIceReader<R
                 self.current_block = None;
                 return Ok(false);
             };
-            verify_block_codecs::<S, Q, N>(&header)?;
+            BlockDecoder::verify_codecs::<S, Q, N>(&header)?;
             let block = self
                 .current_block
                 .get_or_insert_with(|| BlockDecoder::new(header.clone(), self.max_block_bytes));

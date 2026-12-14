@@ -1,8 +1,13 @@
-use std::io::Cursor;
 #[cfg(feature = "mmap")]
 use std::io::Write;
+use std::{io::Cursor, panic::catch_unwind};
 
-use dryice::{DryIceReader, DryIceWriter, SeqRecord, WithQuality, WithoutQuality};
+use dryice::{
+    Bytes8Key, DryIceError, DryIceReader, DryIceWriter, QualityCodec, RawQualityCodec, SeqRecord,
+    WithQuality, WithoutQuality, fields::Sequence,
+};
+#[cfg(any(feature = "async", feature = "mmap"))]
+use dryice::{RawAsciiCodec, RawNameCodec};
 
 #[test]
 fn readback_preserves_presence_and_checks_current_row() {
@@ -67,42 +72,134 @@ fn readback_preserves_presence_and_checks_current_row() {
 }
 
 struct FalseOmission;
-impl dryice::QualityCodec for FalseOmission {
+impl QualityCodec for FalseOmission {
     type Retention = WithoutQuality;
-    const TYPE_TAG: [u8; 16] = <dryice::RawQualityCodec as dryice::QualityCodec>::TYPE_TAG;
+    const TYPE_TAG: [u8; 16] = RawQualityCodec::TYPE_TAG;
     const LOSSY: bool = false;
-    fn encode_into(input: &[u8], out: &mut Vec<u8>) -> Result<(), dryice::DryIceError> {
-        out.extend_from_slice(input);
-        Ok(())
+    fn encode_into(input: &[u8], out: &mut Vec<u8>) -> Result<(), DryIceError> {
+        RawQualityCodec::encode_into(input, out)
     }
-    fn decode_into(input: &[u8], _: usize, out: &mut Vec<u8>) -> Result<(), dryice::DryIceError> {
-        out.extend_from_slice(input);
-        Ok(())
+    fn decode_into(input: &[u8], len: usize, out: &mut Vec<u8>) -> Result<(), DryIceError> {
+        RawQualityCodec::decode_into(input, len, out)
+    }
+}
+
+fn retained_keyed_block() -> Result<Vec<u8>, DryIceError> {
+    let mut writer = DryIceWriter::builder()
+        .inner(Vec::new())
+        .bytes8_key()
+        .build()?;
+    writer.write_record_with_key(
+        &SeqRecord::from_slices(b"r", b"AC", b"!!")?,
+        &Bytes8Key(*b"key00001"),
+    )?;
+    writer.finish()
+}
+
+#[test]
+fn codec_presence_must_match_block_even_when_quality_is_not_selected() -> Result<(), DryIceError> {
+    let mut reader = DryIceReader::builder()
+        .inner(Cursor::new(retained_keyed_block()?))
+        .quality_codec::<FalseOmission>()
+        .select(Sequence)
+        .build()?;
+    assert!(matches!(
+        reader.next_record(),
+        Err(DryIceError::CorruptBlockLayout { .. })
+    ));
+    assert!(matches!(
+        reader.next_record(),
+        Err(DryIceError::OperationFailed)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_codec_presence_must_match_block_even_for_keys_only() -> Result<(), DryIceError> {
+    let mut reader = dryice::AsyncDryIceReader::<
+        _,
+        RawAsciiCodec,
+        FalseOmission,
+        RawNameCodec,
+        Bytes8Key,
+    >::with_codecs(Cursor::new(retained_keyed_block()?))
+    .await?;
+    assert!(matches!(
+        reader.next_key().await,
+        Err(DryIceError::CorruptBlockLayout { .. })
+    ));
+    assert!(matches!(
+        reader.next_key().await,
+        Err(DryIceError::OperationFailed)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "mmap")]
+#[test]
+fn mmap_codec_presence_must_match_block_even_for_keys_only() -> Result<(), DryIceError> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(&retained_keyed_block()?)?;
+    let mut reader = dryice::MmapDryIceReader::<
+        RawAsciiCodec,
+        FalseOmission,
+        RawNameCodec,
+        Bytes8Key,
+    >::open_with_codecs(&file)?;
+    assert!(matches!(
+        reader.next_key(),
+        Err(DryIceError::CorruptBlockLayout { .. })
+    ));
+    assert!(matches!(
+        reader.next_key(),
+        Err(DryIceError::OperationFailed)
+    ));
+    Ok(())
+}
+
+struct RejectingQuality;
+impl QualityCodec for RejectingQuality {
+    type Retention = WithQuality;
+    const TYPE_TAG: [u8; 16] = RawQualityCodec::TYPE_TAG;
+    const LOSSY: bool = false;
+
+    fn encode_into(input: &[u8], out: &mut Vec<u8>) -> Result<(), DryIceError> {
+        RawQualityCodec::encode_into(input, out)
+    }
+
+    fn decode_into(_: &[u8], _: usize, _: &mut Vec<u8>) -> Result<(), DryIceError> {
+        Err(DryIceError::InvalidQualityInput {
+            message: "test codec rejects decoding",
+        })
     }
 }
 
 #[test]
-fn codec_presence_must_match_block_even_when_quality_is_not_selected() {
-    let mut writer = DryIceWriter::builder()
-        .inner(Vec::new())
-        .build()
-        .expect("read-back test operation should succeed");
-    writer
-        .write_record(
-            &SeqRecord::from_slices(b"r", b"AC", b"!!")
-                .expect("read-back test operation should succeed"),
-        )
-        .expect("read-back test operation should succeed");
-    let bytes = writer
-        .finish()
-        .expect("read-back test operation should succeed");
-    let mut reader = DryIceReader::builder()
-        .inner(Cursor::new(bytes))
-        .quality_codec::<FalseOmission>()
-        .select(dryice::fields::Sequence)
-        .build()
-        .expect("read-back test operation should succeed");
-    assert!(reader.next_record().is_err());
+fn sequence_selection_does_not_decode_unselected_quality() -> Result<(), DryIceError> {
+    let bytes = retained_keyed_block()?;
+    let mut full = DryIceReader::builder()
+        .inner(Cursor::new(&bytes))
+        .quality_codec::<RejectingQuality>()
+        .build()?;
+    assert!(matches!(
+        full.next_record(),
+        Err(DryIceError::InvalidQualityInput {
+            message: "test codec rejects decoding"
+        })
+    ));
+
+    let mut selected = DryIceReader::builder()
+        .inner(Cursor::new(&bytes))
+        .quality_codec::<RejectingQuality>()
+        .select(Sequence)
+        .build()?;
+    let row = selected
+        .next_record()?
+        .expect("the sequence must remain readable");
+    assert_eq!(row.sequence(), b"AC");
+    assert!(selected.next_record()?.is_none());
+    Ok(())
 }
 
 #[test]
@@ -143,6 +240,45 @@ fn validation_is_per_decoded_row() {
     );
     assert_eq!(reader.view().quality(), b"!");
     assert!(reader.checked_view().is_err());
+}
+
+fn keyed_rows_with_omission() -> Result<Vec<u8>, DryIceError> {
+    let mut writer = DryIceWriter::builder()
+        .inner(Vec::new())
+        .omit_quality()
+        .bytes8_key()
+        .build()?;
+    writer.write_record_with_key(
+        &SeqRecord::from_sequence(b"good", b"AC"),
+        &Bytes8Key(*b"key00001"),
+    )?;
+    writer.write_key_only(&Bytes8Key(*b"key00002"))?;
+    writer.write_record_with_key(
+        &SeqRecord::from_sequence(b"bad", b""),
+        &Bytes8Key(*b"key00003"),
+    )?;
+    writer.finish()
+}
+
+#[test]
+fn key_only_advance_clears_the_checked_row() -> Result<(), DryIceError> {
+    let mut reader = DryIceReader::builder()
+        .inner(Cursor::new(keyed_rows_with_omission()?))
+        .omit_quality()
+        .bytes8_key()
+        .build()?;
+    assert!(reader.next_record()?);
+    assert_eq!(reader.checked_view()?.sequence(), b"AC");
+    assert_eq!(reader.next_key()?, Some(Bytes8Key(*b"key00002")));
+    assert!(catch_unwind(|| reader.view()).is_err());
+    assert!(reader.next_record()?);
+    assert_eq!(reader.view().name(), b"bad");
+    assert!(matches!(
+        reader.checked_view(),
+        Err(DryIceError::MissingRequiredField { field: "sequence" })
+    ));
+    assert!(!reader.next_record()?);
+    Ok(())
 }
 
 #[cfg(feature = "async")]

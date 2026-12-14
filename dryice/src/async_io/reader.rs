@@ -196,25 +196,7 @@ impl<R: AsyncReadExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K
                 self.current_block = None;
                 return Ok(false);
             };
-            if header.sequence_codec_tag != S::TYPE_TAG {
-                return Err(DryIceError::SequenceCodecMismatch {
-                    expected: S::TYPE_TAG,
-                    found: header.sequence_codec_tag,
-                });
-            }
-            if header.quality_codec_tag != Q::TYPE_TAG {
-                return Err(DryIceError::QualityCodecMismatch {
-                    expected: Q::TYPE_TAG,
-                    found: header.quality_codec_tag,
-                });
-            }
-            BlockDecoder::verify_quality_presence::<Q>(&header)?;
-            if header.name_codec_tag != N::TYPE_TAG {
-                return Err(DryIceError::NameCodecMismatch {
-                    expected: N::TYPE_TAG,
-                    found: header.name_codec_tag,
-                });
-            }
+            BlockDecoder::verify_codecs::<S, Q, N>(&header)?;
             let block = self
                 .current_block
                 .get_or_insert_with(|| BlockDecoder::new(header.clone(), self.max_block_bytes));
