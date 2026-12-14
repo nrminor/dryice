@@ -2,7 +2,7 @@
 
 use crate::{
     error::DryIceError,
-    record::{QualityPresence, WithQuality, WithoutQuality},
+    record::{QualityRetention, WithQuality, WithoutQuality},
 };
 
 /// A quality score encoding strategy for `dryice` blocks.
@@ -20,7 +20,28 @@ pub trait QualityCodec: Sized {
     /// The existing wire format reserves the omitted-quality tag for absence;
     /// codecs using that tag must declare `WithoutQuality`, and other tags
     /// must declare `WithQuality`.
-    type Retention: QualityPresence;
+    /// A wrapper around `Q: QualityCodec` that preserves the storage shape
+    /// can forward `type Retention = Q::Retention;` without additional bounds.
+    ///
+    /// Validation is not a storage shape:
+    ///
+    /// ```compile_fail,E0277
+    /// use dryice::{Checked, DryIceError, QualityCodec, RawQualityCodec};
+    ///
+    /// struct Invalid;
+    /// impl QualityCodec for Invalid {
+    ///     type Retention = Checked;
+    ///     const TYPE_TAG: [u8; 16] = RawQualityCodec::TYPE_TAG;
+    ///     const LOSSY: bool = false;
+    ///     fn encode_into(src: &[u8], dst: &mut Vec<u8>) -> Result<(), DryIceError> {
+    ///         RawQualityCodec::encode_into(src, dst)
+    ///     }
+    ///     fn decode_into(src: &[u8], len: usize, dst: &mut Vec<u8>) -> Result<(), DryIceError> {
+    ///         RawQualityCodec::decode_into(src, len, dst)
+    ///     }
+    /// }
+    /// ```
+    type Retention: QualityRetention;
 
     /// Stable type tag written into block headers.
     const TYPE_TAG: [u8; 16];
@@ -170,9 +191,13 @@ impl QualityCodec for BinnedQualityCodec {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OmittedQualityCodec;
 
+pub(super) fn retention<Q: QualityCodec>() -> Q::Retention {
+    QualityRetention::marker()
+}
+
 /// Check that the codec's declared shape agrees with its wire representation.
-pub(crate) fn validate_presence<Q: QualityCodec>() -> Result<(), DryIceError> {
-    if Q::Retention::PRESENT == (Q::TYPE_TAG == OmittedQualityCodec::TYPE_TAG) {
+pub(super) fn validate_presence<Q: QualityCodec>() -> Result<(), DryIceError> {
+    if !retention::<Q>().agrees_with(Q::TYPE_TAG != OmittedQualityCodec::TYPE_TAG) {
         return Err(DryIceError::InvalidWriterConfiguration(
             "quality presence must agree with the reserved omitted-quality codec tag",
         ));

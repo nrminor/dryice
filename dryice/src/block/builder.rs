@@ -4,14 +4,14 @@ use crate::{
     block::{
         header::{BlockHeader, ByteRange},
         name::{NameCodec, OmittedNameCodec},
-        quality::{OmittedQualityCodec, QualityCodec, validate_presence},
+        quality::{QualityCodec, retention, validate_presence},
         sequence::{OmittedSequenceCodec, SequenceCodec},
     },
     compression::{BlockCompression, SectionBuffers},
     config::{BlockSizePolicy, DryIceWriterOptions},
     error::DryIceError,
     key::RecordKey,
-    record::{QualityPresence, SeqRecordView},
+    record::{QualityRetention, SeqRecordView},
 };
 use std::marker::PhantomData;
 
@@ -71,9 +71,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
             .saturating_add(self.keys.as_ref().map_or(0, |v| v.len() as u64))
     }
     pub fn admit<P, V>(&self, record: &SeqRecordView<'_, P, V>) -> Result<(), DryIceError> {
-        if Q::Retention::PRESENT && record.quality_option().is_none() {
-            return Err(DryIceError::MissingRequiredField { field: "quality" });
-        }
+        retention::<Q>().admit(record.quality_option())?;
         if self.options.validate_records {
             record.ensure_validated()?;
         }
@@ -257,14 +255,10 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
                 offset: seq_offset,
                 len: seq_len,
             },
-            qualities: if Q::TYPE_TAG == OmittedQualityCodec::TYPE_TAG {
-                None
-            } else {
-                Some(ByteRange {
-                    offset: qual_offset,
-                    len: qual_len,
-                })
-            },
+            qualities: retention::<Q>().project(ByteRange {
+                offset: qual_offset,
+                len: qual_len,
+            }),
             record_keys: self.keys.as_ref().map(|_| ByteRange {
                 offset: key_offset,
                 len: key_len,

@@ -107,6 +107,10 @@
 //! # Ok::<(), DryIceError>(())
 //! ```
 //!
+//! To forward a generic `&SeqRecord<P, V>`, pass `record.as_view()` to the
+//! writer. The same view can be copied to multiple writers without copying
+//! the fields. In contrast, `record.clone()` clones the owned buffers.
+//!
 //! Borrowing and owned conversion preserve evidence for unchanged fields. Default
 //! read-back is unchecked; `checked_view()` establishes missing guarantees once
 //! for the current decoded row. Reopened files do not authenticate prior validation.
@@ -471,7 +475,7 @@ pub type DefaultMinimizer64 = Minimizer64<31, 15>;
 #[cfg(feature = "mmap")]
 pub use mmap_io::MmapDryIceReader;
 pub use record::{
-    Checked, EMPTY_RECORD, EmptyRecord, QualityPresence, SeqRecord, SeqRecordExt, SeqRecordLike,
-    SeqRecordView, Unchecked, ValidationState, WithQuality, WithoutQuality, validated,
+    Checked, EMPTY_RECORD, EmptyRecord, SeqRecord, SeqRecordExt, SeqRecordLike, SeqRecordView,
+    Unchecked, WithQuality, WithoutQuality, validated,
 };
 pub use temp::TempDryIceFile;

@@ -6,10 +6,10 @@ use crate::{
     compression::{BlockDecompression, ReadSection},
     error::DryIceError,
     fields::SelectionPlan,
-    record::{Checked, QualityPresence, SeqRecordView, Unchecked},
+    record::{Checked, QualityRetention, SeqRecordView, Unchecked},
 };
 
-use super::index::RecordIndexEntry;
+use super::{index::RecordIndexEntry, quality::retention};
 
 #[cfg(feature = "async")]
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -312,22 +312,15 @@ impl BlockDecoder {
                 found: header.quality_codec_tag,
             });
         }
-        Self::verify_quality_presence::<Q>(header)?;
+        if !retention::<Q>().agrees_with(header.qualities.is_some()) {
+            return Err(DryIceError::CorruptBlockLayout {
+                message: "quality section does not match codec presence",
+            });
+        }
         if header.name_codec_tag != N::TYPE_TAG {
             return Err(DryIceError::NameCodecMismatch {
                 expected: N::TYPE_TAG,
                 found: header.name_codec_tag,
-            });
-        }
-        Ok(())
-    }
-
-    pub(crate) fn verify_quality_presence<Q: QualityCodec>(
-        header: &BlockHeader,
-    ) -> Result<(), DryIceError> {
-        if header.qualities.is_some() != Q::Retention::PRESENT {
-            return Err(DryIceError::CorruptBlockLayout {
-                message: "quality section does not match codec presence",
             });
         }
         Ok(())
@@ -338,9 +331,13 @@ impl BlockDecoder {
         let sequence = self.current_sequence();
         // Even absence must have been prepared; next_key does not prepare a row.
         let quality = self.current_quality();
-        SeqRecordView::from_decoded(name, sequence, Q::Retention::PRESENT.then_some(quality))
-            .expect("verified quality presence")
-            .with_decoded_evidence(self.checked_current)
+        SeqRecordView::from_decoded(
+            name,
+            sequence,
+            quality,
+            retention::<Q>(),
+            self.checked_current,
+        )
     }
 
     pub(crate) fn checked_view<Q: QualityCodec>(

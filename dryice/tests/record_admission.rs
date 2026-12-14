@@ -132,7 +132,10 @@ fn keyed_rejections_leave_buffered_output_unchanged() -> Result<(), DryIceError>
         .bytes8_key()
         .build()?;
     writer.write_record_with_key(&valid, &key)?;
-    assert!(writer.write_record_with_key(&absent, &key).is_err());
+    assert!(matches!(
+        writer.write_record_with_key(&absent, &key),
+        Err(DryIceError::MissingRequiredField { field: "quality" })
+    ));
     writer.write_record_with_key(&valid, &key)?;
     let actual = writer.finish()?;
     let mut baseline = DryIceWriter::builder()
@@ -150,7 +153,13 @@ fn keyed_rejections_leave_buffered_output_unchanged() -> Result<(), DryIceError>
         .validate_records(true)
         .build()?;
     writer.write_record_with_key(&valid, &key)?;
-    assert!(writer.write_record_with_key(&malformed, &key).is_err());
+    assert!(matches!(
+        writer.write_record_with_key(&malformed, &key),
+        Err(DryIceError::MismatchedSequenceAndQualityLengths {
+            sequence_len: 2,
+            quality_len: 1,
+        })
+    ));
     writer.write_record_with_key(&valid, &key)?;
     let actual = writer.finish()?;
     let mut baseline = DryIceWriter::builder()

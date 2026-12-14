@@ -3,19 +3,6 @@ use std::marker::PhantomData;
 
 use crate::error::DryIceError;
 
-mod sealed {
-    pub trait Sealed {}
-}
-/// A sealed marker describing whether quality is present.
-pub trait QualityPresence: sealed::Sealed {
-    /// Whether the quality field is present.
-    const PRESENT: bool;
-}
-/// A sealed marker describing whether structural validity is guaranteed.
-pub trait ValidationState: sealed::Sealed {
-    /// Whether structural validity is guaranteed.
-    const CHECKED: bool;
-}
 /// Quality is present, even if its bytes are empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WithQuality;
@@ -28,21 +15,50 @@ pub struct Unchecked;
 /// The sequence is nonempty and, when present, quality has matching length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checked;
-impl sealed::Sealed for WithQuality {}
-impl sealed::Sealed for WithoutQuality {}
-impl sealed::Sealed for Unchecked {}
-impl sealed::Sealed for Checked {}
-impl QualityPresence for WithQuality {
-    const PRESENT: bool = true;
+
+/// Closed set of storage shapes accepted by a quality codec.
+pub trait QualityRetention: Sized {
+    fn marker() -> Self;
+    fn admit(self, quality: Option<&[u8]>) -> Result<(), DryIceError>;
+    fn project<T>(self, field: T) -> Option<T>;
+    fn agrees_with(self, present: bool) -> bool;
 }
-impl QualityPresence for WithoutQuality {
-    const PRESENT: bool = false;
+
+impl QualityRetention for WithQuality {
+    fn marker() -> Self {
+        Self
+    }
+
+    fn admit(self, quality: Option<&[u8]>) -> Result<(), DryIceError> {
+        quality.ok_or(DryIceError::MissingRequiredField { field: "quality" })?;
+        Ok(())
+    }
+
+    fn project<T>(self, field: T) -> Option<T> {
+        Some(field)
+    }
+
+    fn agrees_with(self, present: bool) -> bool {
+        present
+    }
 }
-impl ValidationState for Unchecked {
-    const CHECKED: bool = false;
-}
-impl ValidationState for Checked {
-    const CHECKED: bool = true;
+
+impl QualityRetention for WithoutQuality {
+    fn marker() -> Self {
+        Self
+    }
+
+    fn admit(self, _: Option<&[u8]>) -> Result<(), DryIceError> {
+        Ok(())
+    }
+
+    fn project<T>(self, _: T) -> Option<T> {
+        None
+    }
+
+    fn agrees_with(self, present: bool) -> bool {
+        !present
+    }
 }
 
 fn validate(sequence: &[u8], quality: Option<&[u8]>) -> Result<(), DryIceError> {
@@ -445,33 +461,23 @@ impl<'a> SeqRecordView<'a> {
         Self::from_sequence(name, sequence).ensure_validated()
     }
 }
-impl<'a, P: QualityPresence> SeqRecordView<'a, P, Unchecked> {
+impl<'a, P: QualityRetention> SeqRecordView<'a, P, Unchecked> {
+    /// All fields must be prepared for the same row. The decoder must clear
+    /// cached validation before any field can change.
     pub(crate) fn from_decoded(
         name: &'a [u8],
         sequence: &'a [u8],
-        quality: Option<&'a [u8]>,
-    ) -> Result<Self, DryIceError> {
-        if quality.is_some() != P::PRESENT {
-            return Err(DryIceError::CorruptBlockLayout {
-                message: "quality presence does not match codec",
-            });
-        }
-        Ok(Self {
+        quality: &'a [u8],
+        retention: P,
+        validated: bool,
+    ) -> Self {
+        Self {
             name,
             sequence,
-            quality,
-            evidence: false,
+            quality: retention.project(quality),
+            evidence: validated,
             state: PhantomData,
-        })
-    }
-
-    /// Attach cached validation only for the exact current decoded row.
-    ///
-    /// The decoder must set `validated` only after successful validation of
-    /// these exact fields, and clear its cache before any field can change.
-    pub(crate) fn with_decoded_evidence(mut self, validated: bool) -> Self {
-        self.evidence = validated;
-        self
+        }
     }
 }
 impl<'a, P, V> SeqRecordView<'a, P, V> {

@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{io::Cursor, marker::PhantomData};
 
 use dryice::{
     BinnedQualityCodec, Bytes8Key, DryIceError, DryIceReader, DryIceWriter, OmittedQualityCodec,
@@ -6,20 +6,18 @@ use dryice::{
     fields::{Key, Sequence},
 };
 
-struct CustomQuality;
-impl QualityCodec for CustomQuality {
-    type Retention = WithQuality;
+struct CustomQuality<Q>(PhantomData<Q>);
+impl<Q: QualityCodec> QualityCodec for CustomQuality<Q> {
+    type Retention = Q::Retention;
     const TYPE_TAG: [u8; 16] = *b"test:quality!!!!";
-    const LOSSY: bool = false;
+    const LOSSY: bool = Q::LOSSY;
 
     fn encode_into(input: &[u8], out: &mut Vec<u8>) -> Result<(), DryIceError> {
-        out.extend_from_slice(input);
-        Ok(())
+        Q::encode_into(input, out)
     }
 
-    fn decode_into(input: &[u8], _: usize, out: &mut Vec<u8>) -> Result<(), DryIceError> {
-        out.extend_from_slice(input);
-        Ok(())
+    fn decode_into(input: &[u8], len: usize, out: &mut Vec<u8>) -> Result<(), DryIceError> {
+        Q::decode_into(input, len, out)
     }
 }
 
@@ -47,7 +45,7 @@ macro_rules! retaining_round_trip {
 
 retaining_round_trip!(raw_quality_round_trip, RawQualityCodec);
 retaining_round_trip!(binned_quality_round_trip, BinnedQualityCodec);
-retaining_round_trip!(custom_quality_round_trip, CustomQuality);
+retaining_round_trip!(custom_quality_round_trip, CustomQuality<RawQualityCodec>);
 
 #[test]
 fn omission_selector_and_shortcut_have_equivalent_typed_output() -> Result<(), DryIceError> {
@@ -73,6 +71,35 @@ fn omission_selector_and_shortcut_have_equivalent_typed_output() -> Result<(), D
     assert_eq!(generic_record.sequence(), b"AC");
     assert_eq!(generic_record.sequence(), shortcut_record.sequence());
     assert_eq!(generic_record.name(), shortcut_record.name());
+    Ok(())
+}
+
+#[test]
+fn sequence_selection_rejects_a_nonzero_omitted_quality_range() -> Result<(), DryIceError> {
+    const QUALITY_OFFSET: usize = 8 + 120; // File header + offset within the block header.
+
+    let mut writer = DryIceWriter::builder()
+        .inner(Vec::new())
+        .omit_quality()
+        .build()?;
+    writer.write_record(&SeqRecord::from_sequence(b"r", b"AC"))?;
+    let mut bytes = writer.finish()?;
+
+    // Change only the omitted range's offset, leaving its length and tag intact.
+    bytes[QUALITY_OFFSET] = 1;
+    let mut reader = DryIceReader::builder()
+        .inner(bytes.as_slice())
+        .omit_quality()
+        .select(Sequence)
+        .build()?;
+    assert!(matches!(
+        reader.next_record(),
+        Err(DryIceError::CorruptBlockLayout { .. })
+    ));
+    assert!(matches!(
+        reader.next_record(),
+        Err(DryIceError::OperationFailed)
+    ));
     Ok(())
 }
 
