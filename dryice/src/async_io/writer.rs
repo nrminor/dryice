@@ -15,7 +15,7 @@ use crate::{
     config::DryIceWriterOptions,
     error::DryIceError,
     key::{NoRecordKey, RecordKey},
-    record::{EMPTY_RECORD, QualityPresence, SeqRecordView, ValidationState},
+    record::{EMPTY_RECORD, SeqRecordView},
 };
 
 use super::format as async_format;
@@ -99,7 +99,7 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     ///
     /// Returns an error if the record fails validation or if an async
     /// I/O error occurs during a block flush.
-    pub async fn write_record<'a, P: QualityPresence, V: ValidationState>(
+    pub async fn write_record<'a, P, V>(
         &mut self,
         record: impl Into<SeqRecordView<'a, P, V>>,
     ) -> Result<(), DryIceError> {
@@ -130,7 +130,7 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
     ///
     /// Returns an error if the record fails validation, if the key
     /// cannot be encoded, or if an async I/O error occurs.
-    pub async fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
+    pub async fn write_record_with_key<'a, P, V>(
         &mut self,
         record: impl Into<SeqRecordView<'a, P, V>>,
         key: &K,
@@ -143,7 +143,7 @@ impl<W: AsyncWriteExt + Unpin, S: SequenceCodec, Q: QualityCodec, N: NameCodec, 
         self.write_admitted_with_key(&record, key).await
     }
 
-    async fn write_admitted_with_key<P: QualityPresence, V: ValidationState>(
+    async fn write_admitted_with_key<P, V>(
         &mut self,
         record: &SeqRecordView<'_, P, V>,
         key: &K,

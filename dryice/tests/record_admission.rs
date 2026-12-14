@@ -30,6 +30,74 @@ impl SeqRecordLike for ViewOnlyAdapter {
     }
 }
 
+fn assert_forwarded(bytes: &[u8], keyed_bytes: &[u8]) -> Result<(), DryIceError> {
+    let mut plain = DryIceReader::builder()
+        .inner(bytes)
+        .omit_quality()
+        .build()?;
+    assert!(plain.next_record()?);
+    assert_eq!(plain.name(), b"r");
+    assert_eq!(plain.sequence(), b"AC");
+    assert!(!plain.next_record()?);
+
+    let mut keyed = DryIceReader::builder()
+        .inner(keyed_bytes)
+        .omit_quality()
+        .bytes8_key()
+        .build()?;
+    assert!(keyed.next_record()?);
+    assert_eq!(keyed.name(), b"r");
+    assert_eq!(keyed.sequence(), b"AC");
+    assert_eq!(keyed.record_key()?, Bytes8Key(*b"record01"));
+    assert!(!keyed.next_record()?);
+    Ok(())
+}
+
+#[test]
+fn writers_forward_generic_records() -> Result<(), DryIceError> {
+    fn forward<P, V>(record: &SeqRecord<P, V>) -> Result<(), DryIceError> {
+        let mut plain = DryIceWriter::builder()
+            .inner(Vec::new())
+            .omit_quality()
+            .build()?;
+        let mut keyed = DryIceWriter::builder()
+            .inner(Vec::new())
+            .omit_quality()
+            .bytes8_key()
+            .build()?;
+        plain.write_record(record.as_view())?;
+        keyed.write_record_with_key(record.as_view(), &Bytes8Key(*b"record01"))?;
+        assert_forwarded(&plain.finish()?, &keyed.finish()?)
+    }
+
+    forward(&SeqRecord::from_slices(b"r", b"AC", b"!!")?)?;
+    forward(&SeqRecord::fasta(b"r", b"AC")?)
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_writers_forward_generic_records() -> Result<(), DryIceError> {
+    async fn forward<P, V>(record: &SeqRecord<P, V>) -> Result<(), DryIceError> {
+        let mut plain = DryIceWriter::builder()
+            .inner(Vec::new())
+            .omit_quality()
+            .build_async()?;
+        let mut keyed = DryIceWriter::builder()
+            .inner(Vec::new())
+            .omit_quality()
+            .bytes8_key()
+            .build_async()?;
+        plain.write_record(record.as_view()).await?;
+        keyed
+            .write_record_with_key(record.as_view(), &Bytes8Key(*b"record01"))
+            .await?;
+        assert_forwarded(&plain.finish().await?, &keyed.finish().await?)
+    }
+
+    forward(&SeqRecord::fastq(b"r", b"AC", b"!!")?).await?;
+    forward(&SeqRecord::from_sequence(b"r", b"AC")).await
+}
+
 #[test]
 fn writer_uses_the_bound_adapter_view() -> Result<(), DryIceError> {
     let mut writer = DryIceWriter::builder()

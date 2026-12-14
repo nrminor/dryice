@@ -18,7 +18,7 @@ use dryice::{
 };
 use dryice::{
     Bytes8Key, DryIceError, DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey,
-    QualityPresence, SeqRecordView, TempDryIceFile, ValidationState,
+    SeqRecordView, TempDryIceFile,
 };
 
 fn to_napi_err(e: DryIceError) -> napi::Error {
@@ -88,10 +88,7 @@ enum WriterInner<W> {
 }
 
 impl<W: Write> WriterInner<W> {
-    fn write_record<'a, P: QualityPresence, V: ValidationState>(
-        &mut self,
-        record: SeqRecordView<'a, P, V>,
-    ) -> Result<()> {
+    fn write_record<P, V>(&mut self, record: SeqRecordView<'_, P, V>) -> Result<()> {
         match self {
             Self::RawNoQuality(w) => w.write_record(record).map_err(to_napi_err),
             Self::RawRawRaw(w) => w.write_record(record).map_err(to_napi_err),
@@ -109,9 +106,9 @@ impl<W: Write> WriterInner<W> {
         }
     }
 
-    fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
+    fn write_record_with_key<P, V>(
         &mut self,
-        record: SeqRecordView<'a, P, V>,
+        record: SeqRecordView<'_, P, V>,
         key: &[u8],
     ) -> Result<()> {
         match self {

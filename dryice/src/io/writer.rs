@@ -16,7 +16,7 @@ use crate::{
     error::DryIceError,
     format,
     key::{Bytes8Key, Bytes16Key, Minimizer64, NoRecordKey, PrefixKmer64, RecordKey},
-    record::{EMPTY_RECORD, QualityPresence, SeqRecordView, ValidationState},
+    record::{EMPTY_RECORD, SeqRecordView},
 };
 
 /// Private marker type used to track a missing writer target in the builder.
@@ -537,7 +537,7 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec>
     ///
     /// Returns an error if the record fails validation, if the file header cannot
     /// be written, or if flushing the current block fails.
-    pub fn write_record<'a, P: QualityPresence, V: ValidationState>(
+    pub fn write_record<'a, P, V>(
         &mut self,
         record: impl Into<SeqRecordView<'a, P, V>>,
     ) -> Result<(), DryIceError> {
@@ -571,7 +571,7 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
     /// Returns an error if the record fails validation, if the key cannot be
     /// encoded, if the file header cannot be written, or if flushing the current
     /// block fails.
-    pub fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
+    pub fn write_record_with_key<'a, P, V>(
         &mut self,
         record: impl Into<SeqRecordView<'a, P, V>>,
         key: &K,
@@ -584,7 +584,7 @@ impl<W: Write, S: SequenceCodec, Q: QualityCodec, N: NameCodec, K: RecordKey>
         self.write_admitted_with_key(&record, key)
     }
 
-    fn write_admitted_with_key<P: QualityPresence, V: ValidationState>(
+    fn write_admitted_with_key<P, V>(
         &mut self,
         record: &SeqRecordView<'_, P, V>,
         key: &K,

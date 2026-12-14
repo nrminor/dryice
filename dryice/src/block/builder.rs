@@ -11,7 +11,7 @@ use crate::{
     config::{BlockSizePolicy, DryIceWriterOptions},
     error::DryIceError,
     key::RecordKey,
-    record::{QualityPresence, SeqRecordView, ValidationState},
+    record::{QualityPresence, SeqRecordView},
 };
 use std::marker::PhantomData;
 
@@ -70,10 +70,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
             .saturating_add(self.qualities.encoded.len() as u64)
             .saturating_add(self.keys.as_ref().map_or(0, |v| v.len() as u64))
     }
-    pub fn admit<P: QualityPresence, V: ValidationState>(
-        &self,
-        record: &SeqRecordView<'_, P, V>,
-    ) -> Result<(), DryIceError> {
+    pub fn admit<P, V>(&self, record: &SeqRecordView<'_, P, V>) -> Result<(), DryIceError> {
         if Q::Retention::PRESENT && record.quality_option().is_none() {
             return Err(DryIceError::MissingRequiredField { field: "quality" });
         }
@@ -82,14 +79,14 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
         }
         Ok(())
     }
-    pub fn push_record<P: QualityPresence, V: ValidationState>(
+    pub fn push_record<P, V>(
         &mut self,
         record: &SeqRecordView<'_, P, V>,
     ) -> Result<(), DryIceError> {
         debug_assert!(self.keys.is_none());
         self.push(record, |_| {})
     }
-    pub fn push_record_with_key<P: QualityPresence, V: ValidationState, K: RecordKey>(
+    pub fn push_record_with_key<P, V, K: RecordKey>(
         &mut self,
         record: &SeqRecordView<'_, P, V>,
         key: &K,
@@ -98,7 +95,7 @@ impl<S: SequenceCodec, Q: QualityCodec, N: NameCodec> BlockBuilder<S, Q, N> {
         debug_assert_eq!(self.tag, K::TYPE_TAG);
         self.push(record, |bytes| key.encode_into(bytes))
     }
-    fn push<P: QualityPresence, V: ValidationState>(
+    fn push<P, V>(
         &mut self,
         record: &SeqRecordView<'_, P, V>,
         encode_key: impl FnOnce(&mut [u8]),

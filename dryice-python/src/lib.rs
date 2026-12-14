@@ -11,9 +11,9 @@ use pyo3::wrap_pyfunction;
 use dryice::{
     BinnedQualityCodec, Bytes8Key, Compression, DefaultMinimizer64, DefaultPrefixKmer64,
     DryIceError, DryIceReader as RustReader, DryIceWriter as RustWriter, NoRecordKey,
-    OmittedNameCodec, OmittedQualityCodec, OmittedSequenceCodec, QualityPresence,
+    OmittedNameCodec, OmittedQualityCodec, OmittedSequenceCodec,
     SelectedDryIceReader as RustSelectedReader, SeqRecordView, SplitNameCodec, TempDryIceFile,
-    TwoBitExactCodec, TwoBitLossyNCodec, ValidationState,
+    TwoBitExactCodec, TwoBitLossyNCodec,
     fields::{Key as SelectKey, Name as SelectName, Quality as SelectQuality},
     fields::{Sequence as SelectSequence, SequenceKey as SelectSequenceKey},
 };
@@ -86,10 +86,7 @@ enum WriterInner<W> {
 }
 
 impl<W: Write> WriterInner<W> {
-    fn write_record<'a, P: QualityPresence, V: ValidationState>(
-        &mut self,
-        record: SeqRecordView<'a, P, V>,
-    ) -> Result<(), DryIceError> {
+    fn write_record<P, V>(&mut self, record: SeqRecordView<'_, P, V>) -> Result<(), DryIceError> {
         match self {
             Self::RawOmitRaw(w) => w.write_record(record),
             Self::RawRawRaw(w) => w.write_record(record),
@@ -107,9 +104,9 @@ impl<W: Write> WriterInner<W> {
         }
     }
 
-    fn write_record_with_key<'a, P: QualityPresence, V: ValidationState>(
+    fn write_record_with_key<P, V>(
         &mut self,
-        record: SeqRecordView<'a, P, V>,
+        record: SeqRecordView<'_, P, V>,
         key: &[u8],
     ) -> Result<(), DryIceError> {
         match self {
