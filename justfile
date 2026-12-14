@@ -13,11 +13,11 @@ choose:
 # === Development Workflow ===
 
 # Run all pre-commit checks (required before committing)
-check: fmt-check lint test doc-check
+check: fmt-check lint test test-doc doc-check
     @echo "All checks passed"
 
 # Run checks on all files (required before pushing)
-check-all: fmt-check lint-all test-all doc-check
+check-all: fmt-check lint-all test-all test-doc doc-check
     @echo "All checks passed on full codebase"
 
 # === Formatting ===
@@ -49,6 +49,9 @@ test: _python-env
 # Run core library tests without linking the language wrappers
 test-core *args:
     cargo test -p dryice-bio {{args}}
+
+# Run core examples and compile-fail contracts omitted by nextest
+test-doc: (test-core "--all-features" "--doc")
 
 # Run all tests including ignored
 test-all: _python-env
