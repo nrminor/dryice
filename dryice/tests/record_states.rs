@@ -4,6 +4,22 @@ use dryice::{
 };
 
 #[test]
+fn generic_owned_clone_outlives_the_original() {
+    fn duplicate<P, V>(record: &SeqRecord<P, V>) -> SeqRecord<P, V> {
+        record.clone()
+    }
+
+    let read = {
+        let original = SeqRecord::fastq(b"r", b"AC", b"!!").expect("test record should be valid");
+        duplicate(&original)
+    };
+    assert_eq!(
+        (read.name(), read.sequence(), read.quality()),
+        (&b"r"[..], &b"AC"[..], &b"!!"[..])
+    );
+}
+
+#[test]
 fn constructors_distinguish_presence_and_validation() {
     let raw: SeqRecord<WithQuality, Unchecked> =
         SeqRecord::from_slices(b"r", b"AC", b"!").expect("test record should be valid");

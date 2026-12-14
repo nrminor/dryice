@@ -65,8 +65,9 @@ fn writers_forward_generic_records() -> Result<(), DryIceError> {
             .omit_quality()
             .bytes8_key()
             .build()?;
-        plain.write_record(record.as_view())?;
-        keyed.write_record_with_key(record.as_view(), &Bytes8Key(*b"record01"))?;
+        let row = record.as_view();
+        plain.write_record(row)?;
+        keyed.write_record_with_key(row, &Bytes8Key(*b"record01"))?;
         assert_forwarded(&plain.finish()?, &keyed.finish()?)
     }
 
@@ -87,9 +88,10 @@ async fn async_writers_forward_generic_records() -> Result<(), DryIceError> {
             .omit_quality()
             .bytes8_key()
             .build_async()?;
-        plain.write_record(record.as_view()).await?;
+        let row = record.as_view();
+        plain.write_record(row).await?;
         keyed
-            .write_record_with_key(record.as_view(), &Bytes8Key(*b"record01"))
+            .write_record_with_key(row, &Bytes8Key(*b"record01"))
             .await?;
         assert_forwarded(&plain.finish().await?, &keyed.finish().await?)
     }

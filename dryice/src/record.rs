@@ -142,13 +142,18 @@ pub trait SeqRecordLike {
 /// let contig = SeqRecord::from_sequence(b"id", b"AC");
 /// let records = vec![read, contig];
 /// ```
-#[derive(Clone)]
 pub struct SeqRecord<P = WithQuality, V = Unchecked> {
     name: Vec<u8>,
     sequence: Vec<u8>,
     quality: Option<Vec<u8>>,
     evidence: bool,
     state: PhantomData<(P, V)>,
+}
+
+impl<P, V> Clone for SeqRecord<P, V> {
+    fn clone(&self) -> Self {
+        self.as_view().to_owned()
+    }
 }
 
 /// A borrowed record whose evidence is bound to its exact fields.
@@ -164,13 +169,20 @@ pub struct SeqRecord<P = WithQuality, V = Unchecked> {
 /// let view = SeqRecordView::fasta(b"id", b"AC").unwrap();
 /// view.quality();
 /// ```
-#[derive(Clone, Copy)]
 pub struct SeqRecordView<'a, P = WithQuality, V = Unchecked> {
     name: &'a [u8],
     sequence: &'a [u8],
     quality: Option<&'a [u8]>,
     evidence: bool,
     state: PhantomData<(P, V)>,
+}
+
+impl<P, V> Copy for SeqRecordView<'_, P, V> {}
+
+impl<P, V> Clone for SeqRecordView<'_, P, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<P, V> PartialEq for SeqRecord<P, V> {
