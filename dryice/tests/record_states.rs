@@ -20,6 +20,63 @@ fn generic_owned_clone_outlives_the_original() {
 }
 
 #[test]
+fn generic_validation_preserves_quality_presence() -> Result<(), DryIceError> {
+    fn check<P, V>(record: SeqRecord<P, V>) -> Result<SeqRecord<P, Checked>, DryIceError> {
+        record.try_into_checked()
+    }
+
+    fn check_view<P, V>(
+        view: SeqRecordView<'_, P, V>,
+    ) -> Result<SeqRecordView<'_, P, Checked>, DryIceError> {
+        view.try_into_checked()
+    }
+
+    let read = SeqRecord::from_slices(b"r", b"AC", b"!!")?;
+    assert_eq!(check_view(read.as_view())?.quality(), b"!!");
+    let checked = check(read)?;
+    assert_eq!(check(checked)?.quality(), b"!!");
+
+    let contig = check(SeqRecord::from_sequence(b"c", b"GA"))?;
+    let view: SeqRecordView<'_, WithoutQuality, Checked> = check_view(contig.as_view())?;
+    assert_eq!(view.sequence(), b"GA");
+
+    let bad = SeqRecord::from_slices(b"r", b"AC", b"!")?;
+    assert!(matches!(
+        check_view(bad.as_view()),
+        Err(DryIceError::MismatchedSequenceAndQualityLengths { .. })
+    ));
+    assert!(matches!(
+        check(bad),
+        Err(DryIceError::MismatchedSequenceAndQualityLengths { .. })
+    ));
+    assert!(matches!(
+        check(SeqRecord::from_sequence(b"c", b"")),
+        Err(DryIceError::MissingRequiredField { field: "sequence" })
+    ));
+    Ok(())
+}
+
+#[test]
+fn owned_validation_reuses_field_buffers() -> Result<(), DryIceError> {
+    fn buffers<V>(read: &SeqRecord<WithQuality, V>) -> [*const u8; 3] {
+        [
+            read.name().as_ptr(),
+            read.sequence().as_ptr(),
+            read.quality().as_ptr(),
+        ]
+    }
+
+    let read = SeqRecord::from_slices(b"r", b"AC", b"!!")?;
+    let original = buffers(&read);
+    let checked = read.try_into_checked()?;
+    assert_eq!(buffers(&checked), original);
+
+    let restored = checked.into_unchecked().try_into_checked()?;
+    assert_eq!(buffers(&restored), original);
+    Ok(())
+}
+
+#[test]
 fn constructors_distinguish_presence_and_validation() {
     let raw: SeqRecord<WithQuality, Unchecked> =
         SeqRecord::from_slices(b"r", b"AC", b"!").expect("test record should be valid");

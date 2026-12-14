@@ -248,7 +248,7 @@ impl SeqRecord {
             state: PhantomData,
         }
     }
-    /// Copy and validate a quality-bearing record.
+    /// Validate and copy a quality-bearing record.
     ///
     /// # Errors
     /// Returns an error if the sequence is empty or quality length differs.
@@ -257,9 +257,9 @@ impl SeqRecord {
         sequence: &[u8],
         quality: &[u8],
     ) -> Result<SeqRecord<WithQuality, Checked>, DryIceError> {
-        Self::from_slices(name, sequence, quality)?.try_into_fastq()
+        Ok(SeqRecordView::fastq(name, sequence, quality)?.to_owned())
     }
-    /// Copy and validate a sequence-only record.
+    /// Validate and copy a sequence-only record.
     ///
     /// # Errors
     /// Returns an error if the sequence is empty.
@@ -267,7 +267,7 @@ impl SeqRecord {
         name: &[u8],
         sequence: &[u8],
     ) -> Result<SeqRecord<WithoutQuality, Checked>, DryIceError> {
-        Self::from_sequence(name, sequence).try_into_fasta()
+        Ok(SeqRecordView::fasta(name, sequence)?.to_owned())
     }
 }
 impl<P, V> SeqRecord<P, V> {
@@ -315,6 +315,20 @@ impl<P, V> SeqRecord<P, V> {
     /// Returns an error if the sequence is not UTF-8.
     pub fn sequence_str(&self) -> Result<&str, std::str::Utf8Error> {
         std::str::from_utf8(&self.sequence)
+    }
+    /// Establish structural validity without copying fields or changing quality presence.
+    ///
+    /// # Errors
+    /// Returns an error if the sequence is empty or present quality length differs.
+    pub fn try_into_checked(self) -> Result<SeqRecord<P, Checked>, DryIceError> {
+        self.as_view().ensure_validated()?;
+        Ok(SeqRecord {
+            name: self.name,
+            sequence: self.sequence,
+            quality: self.quality,
+            evidence: true,
+            state: PhantomData,
+        })
     }
     /// Erase the public validation guarantee while retaining private evidence.
     #[must_use]
@@ -365,27 +379,13 @@ impl<V> SeqRecord<WithQuality, V> {
         std::str::from_utf8(self.quality())
     }
 }
-impl<P> SeqRecord<P, Unchecked> {
-    fn checked(self) -> Result<SeqRecord<P, Checked>, DryIceError> {
-        if !self.evidence {
-            validate(&self.sequence, self.quality.as_deref())?;
-        }
-        Ok(SeqRecord {
-            name: self.name,
-            sequence: self.sequence,
-            quality: self.quality,
-            evidence: true,
-            state: PhantomData,
-        })
-    }
-}
 impl SeqRecord<WithQuality, Unchecked> {
     /// Validate and retain quality presence.
     ///
     /// # Errors
     /// Returns an error if the sequence is empty or quality length differs.
     pub fn try_into_fastq(self) -> Result<SeqRecord<WithQuality, Checked>, DryIceError> {
-        self.checked()
+        self.try_into_checked()
     }
 }
 impl SeqRecord<WithoutQuality, Unchecked> {
@@ -394,7 +394,7 @@ impl SeqRecord<WithoutQuality, Unchecked> {
     /// # Errors
     /// Returns an error if the sequence is empty.
     pub fn try_into_fasta(self) -> Result<SeqRecord<WithoutQuality, Checked>, DryIceError> {
-        self.checked()
+        self.try_into_checked()
     }
 }
 impl<'a> SeqRecordView<'a> {
@@ -514,6 +514,13 @@ impl<'a, P, V> SeqRecordView<'a, P, V> {
             state: PhantomData,
         })
     }
+    /// Establish structural validity without changing quality presence.
+    ///
+    /// # Errors
+    /// Returns an error if the sequence is empty or present quality length differs.
+    pub fn try_into_checked(self) -> Result<SeqRecordView<'a, P, Checked>, DryIceError> {
+        self.ensure_validated()
+    }
     /// Erase the public validation guarantee, retaining private evidence.
     #[must_use]
     pub fn into_unchecked(self) -> SeqRecordView<'a, P, Unchecked> {
@@ -605,13 +612,7 @@ impl<V> SeqRecordLike for SeqRecordView<'_, WithQuality, V> {
         self.quality()
     }
     fn as_view(&self) -> SeqRecordView<'_, WithQuality, Unchecked> {
-        SeqRecordView {
-            name: self.name,
-            sequence: self.sequence,
-            quality: self.quality,
-            evidence: self.evidence,
-            state: PhantomData,
-        }
+        (*self).into_unchecked()
     }
 }
 impl<'a, T: SeqRecordLike + ?Sized> From<&'a T> for SeqRecordView<'a, WithQuality, Unchecked> {
@@ -628,13 +629,7 @@ impl<'a, 'b: 'a, V> From<&'a SeqRecordView<'b, WithoutQuality, V>>
     for SeqRecordView<'a, WithoutQuality, V>
 {
     fn from(value: &'a SeqRecordView<'b, WithoutQuality, V>) -> Self {
-        SeqRecordView {
-            name: value.name,
-            sequence: value.sequence,
-            quality: None,
-            evidence: value.evidence,
-            state: PhantomData,
-        }
+        *value
     }
 }
 impl<P, V> std::fmt::Display for SeqRecord<P, V> {

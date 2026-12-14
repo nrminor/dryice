@@ -91,6 +91,22 @@
 //! wire safety always apply. A retaining writer rejects absent quality before
 //! append, regardless of validation policy.
 //!
+//! Use `try_into_checked()` on either a record or a view to validate without
+//! changing quality presence or copying the fields. A generic helper need only
+//! name the guarantees it requires:
+//!
+//! ```
+//! use dryice::{Checked, DryIceError, SeqRecord};
+//!
+//! fn check<P, V>(record: SeqRecord<P, V>) -> Result<SeqRecord<P, Checked>, DryIceError> {
+//!     record.try_into_checked()
+//! }
+//!
+//! let contig = check(SeqRecord::from_sequence(b"id", b"AC"))?;
+//! assert_eq!(contig.sequence(), b"AC");
+//! # Ok::<(), DryIceError>(())
+//! ```
+//!
 //! Borrowing and owned conversion preserve evidence for unchanged fields. Default
 //! read-back is unchecked; `checked_view()` establishes missing guarantees once
 //! for the current decoded row. Reopened files do not authenticate prior validation.
